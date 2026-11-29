@@ -407,8 +407,8 @@ async function fetchFromNetworkWithRetry(
           body: JSON.stringify({ text, language, voice, accent }),
         });
 
-        // Falls ein Firebase-Token nach PWA-Standby abgelaufen ist (401), 1× frisch erneuern
-        if (response.status === 401) {
+        // Falls ein Firebase-Token abgelaufen ist (401) oder gerade erst freigeschaltet wurde (403), 1× frisch erneuern
+        if (response.status === 401 || response.status === 403) {
           const freshHeaders = await getFirebaseAuthHeaders(true);
           if (freshHeaders) {
             response = await fetch('/api/vocabulary/tts', {
@@ -432,8 +432,24 @@ async function fetchFromNetworkWithRetry(
           try {
             const parsed = JSON.parse(rawText);
             if (parsed && typeof parsed.error === 'string') parsedErr = parsed.error;
-          } catch { /* non-JSON error page (e.g. Vercel protection) */ }
-          const err = new Error(parsedErr || `Sprachausgabe-Fehler (HTTP ${response.status}).`) as Error & {
+            else if (parsed && parsed.error && typeof parsed.error.message === 'string') parsedErr = parsed.error.message;
+            else if (parsed && typeof parsed.message === 'string') parsedErr = parsed.message;
+          } catch { /* non-JSON error page (e.g. Vercel checkpoint / proxy) */ }
+
+          let diag = '';
+          if (!parsedErr) {
+            const vercelMitigated = typeof response.headers?.get === 'function' ? response.headers.get('x-vercel-mitigated') : '';
+            const vercelError = typeof response.headers?.get === 'function' ? response.headers.get('x-vercel-error') : '';
+            const ct = typeof response.headers?.get === 'function' ? response.headers.get('content-type') || '' : '';
+            const titleMatch = rawText.match(/<title[^>]*>([^<]{1,80})<\/title>/i);
+            const snippet = titleMatch
+              ? titleMatch[1].trim()
+              : rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+            const parts = [vercelMitigated && `vercel:${vercelMitigated}`, vercelError && `err:${vercelError}`, snippet || ct].filter(Boolean);
+            if (parts.length) diag = ` [${parts.join(' · ')}]`;
+          }
+
+          const err = new Error(parsedErr || `Sprachausgabe-Fehler (HTTP ${response.status})${diag}.`) as Error & {
             retryable?: boolean;
           };
           err.retryable = response.status >= 500 || response.status === 429;
@@ -837,7 +853,23 @@ export function speakText(
     .then(({ audio, fromCache }) => playWithRecovery(audio, fromCache))
     .catch((err: unknown) => {
       if (runId !== activeRunId) return;
-      lastTtsErrorMessage = err instanceof Error ? err.message : 'OpenAI Sprachausgabe fehlgeschlagen.';
+      const reason = err instanceof Error ? err.message : 'OpenAI Sprachausgabe fehlgeschlagen.';
+      // Notfall-Fallback auf Android-/Browser-Sprachausgabe, damit das Kind trotzdem sofort weiterhören kann
+      let fallbackSpoken = false;
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
+          window.speechSynthesis.cancel();
+          const utt = new SpeechSynthesisUtterance(cleanText);
+          utt.lang = /deutsch|german/i.test(language) ? 'de-DE' : accent;
+          utt.rate = rate;
+          utt.onend = () => {
+            if (runId === activeRunId) options?.onEnd?.();
+          };
+          window.speechSynthesis.speak(utt);
+          fallbackSpoken = true;
+        }
+      } catch { /* ignore */ }
+      lastTtsErrorMessage = fallbackSpoken ? `${reason} (Geräte-Stimme aktiv)` : reason;
       onError?.();
     });
 
