@@ -26,14 +26,14 @@ const CONFETTI_COLORS = ['#FACC15', '#EC4899', '#38BDF8', '#34D399', '#A855F7', 
 export const VocabTreasureChest: React.FC<VocabTreasureChestProps> = ({ chest, onClaim, onClose }) => {
   const [taps, setTaps] = useState(0);
   const [opened, setOpened] = useState(false);
-  const [tapPulse, setTapPulse] = useState(0);
+  const [hitBounce, setHitBounce] = useState(false);
   const [muted, setMuted] = useState(() => isVocabSfxMuted());
   const [unlockedBadges, setUnlockedBadges] = useState<VocabBadgeId[]>([]);
 
   React.useEffect(() => {
     setTaps(0);
     setOpened(false);
-    setTapPulse(0);
+    setHitBounce(false);
     setUnlockedBadges([]);
   }, [chest?.id]);
 
@@ -61,7 +61,8 @@ export const VocabTreasureChest: React.FC<VocabTreasureChestProps> = ({ chest, o
     if (opened) return;
     const nextTaps = taps + 1;
     setTaps(nextTaps);
-    setTapPulse(v => v + 1);
+    setHitBounce(false);
+    window.requestAnimationFrame(() => setHitBounce(true));
 
     if (nextTaps >= TAPS_REQUIRED) {
       playChestOpenSound();
@@ -311,13 +312,12 @@ export const VocabTreasureChest: React.FC<VocabTreasureChestProps> = ({ chest, o
             style={{ position: 'absolute', bottom: '28px', left: '16px', width: '28px', height: '28px', objectFit: 'contain', pointerEvents: 'none' }}
           />
 
-          {/* Interactive 3D Cutout Treasure Chest Image */}
+          {/* Interactive 3D Cutout Treasure Chest Image (both states preloaded, never remounted on tap!) */}
           <button
-            key={tapPulse}
             type="button"
             onClick={handleTapChest}
             aria-label={opened ? 'Schatztruhe geöffnet' : 'Schatztruhe antippen'}
-            className={opened ? 'vocab-chest-opened' : taps > 0 ? 'vocab-chest-tap-hit' : 'vocab-chest-wobble'}
+            className={opened ? 'vocab-chest-opened' : hitBounce ? 'vocab-chest-tap-hit' : 'vocab-chest-wobble'}
             style={{
               position: 'relative',
               zIndex: 3,
@@ -329,15 +329,32 @@ export const VocabTreasureChest: React.FC<VocabTreasureChestProps> = ({ chest, o
             }}
           >
             <img
-              src={opened ? '/vocab-game/chest-open.png' : '/vocab-game/chest-closed.png'}
-              alt={opened ? 'Geöffnete Schatztruhe mit Diamanten' : 'Geschlossene Schatztruhe'}
+              src="/vocab-game/chest-closed.png"
+              alt="Geschlossene Schatztruhe"
               draggable={false}
+              loading="eager"
+              decoding="sync"
               style={{
-                width: opened ? '238px' : '220px',
-                height: opened ? '238px' : '220px',
+                display: opened ? 'none' : 'block',
+                width: '220px',
+                height: '220px',
                 objectFit: 'contain',
                 filter: chestFilter,
-                transition: 'width 0.25s ease, height 0.25s ease',
+                userSelect: 'none',
+              }}
+            />
+            <img
+              src="/vocab-game/chest-open.png"
+              alt="Geöffnete Schatztruhe mit Diamanten"
+              draggable={false}
+              loading="eager"
+              decoding="sync"
+              style={{
+                display: opened ? 'block' : 'none',
+                width: '238px',
+                height: '238px',
+                objectFit: 'contain',
+                filter: chestFilter,
                 userSelect: 'none',
               }}
             />
