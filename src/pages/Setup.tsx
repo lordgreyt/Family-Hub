@@ -1052,8 +1052,8 @@ export const Setup = () => {
               </div>
             </div>
 
-            {/* Truhen-Größe, Tagesziel & Wochenziel */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.55rem' }}>
+            {/* Truhen-Größe, Tagesziel, Wochenziel & Spielhallen-Kosten */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.55rem' }}>
               <div>
                 <label style={fieldLabel}>Truhe (Wörter)</label>
                 <input
@@ -1067,7 +1067,7 @@ export const Setup = () => {
                 />
               </div>
               <div>
-                <label style={fieldLabel}>Tagesziel</label>
+                <label style={fieldLabel}>Tagesziel (Wörter)</label>
                 <input
                   type="number"
                   min={1}
@@ -1079,7 +1079,7 @@ export const Setup = () => {
                 />
               </div>
               <div>
-                <label style={fieldLabel}>Woche (Tage)</label>
+                <label style={fieldLabel}>Wochenziel (Tage)</label>
                 <input
                   type="number"
                   min={1}
@@ -1087,6 +1087,18 @@ export const Setup = () => {
                   className="input-field"
                   value={gamDraft.weeklyGoalDays}
                   onChange={e => setGamDraft(prev => ({ ...prev, weeklyGoalDays: Math.min(7, Math.max(1, Number(e.target.value) || 7)) }))}
+                  style={{ height: '40px', fontSize: 'var(--font-sm)', fontWeight: 800 }}
+                />
+              </div>
+              <div>
+                <label style={fieldLabel}>🎮 Spielhalle (💎 / Runde)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  className="input-field"
+                  value={gamDraft.arcadeRoundCost}
+                  onChange={e => setGamDraft(prev => ({ ...prev, arcadeRoundCost: Math.min(50, Math.max(0, Number(e.target.value) || 0)) }))}
                   style={{ height: '40px', fontSize: 'var(--font-sm)', fontWeight: 800 }}
                 />
               </div>

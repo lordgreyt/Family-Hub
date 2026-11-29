@@ -24,3 +24,9 @@ dist-ssr
 *.sw?
 
 .vercel
+
+# Android APK build artifacts & signing keystore (keep local)
+android-app/build/
+android-app/*.jks
+FamilyHub.apk
+*.idsig

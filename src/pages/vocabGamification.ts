@@ -46,6 +46,8 @@ export interface VocabGamificationSettings {
   dailyGoal: number;
   /** Wie viele aktive Tage pro Woche für den Wochen-Bonus (Standard: 7 = Mo–So). */
   weeklyGoalDays: number;
+  /** Wie viele Diamanten eine Spielrunde in der Mini-Game-Spielhalle kostet (Standard: 3, 0 = kostenlos). */
+  arcadeRoundCost: number;
   /** Optionale bunte Wunsch-Karten im Schatz-Tausch-Shop. */
   shopItems: VocabShopReward[];
 }
@@ -94,7 +96,7 @@ export interface VocabDiamondHistoryItem {
   at: number;
   delta: number; // + gewonnen, - eingetauscht
   reason: string;
-  kind: 'chest' | 'streak' | 'week' | 'quest' | 'level' | 'exchange';
+  kind: 'chest' | 'streak' | 'week' | 'quest' | 'level' | 'arcade' | 'exchange';
 }
 
 export interface VocabChildGamification {
@@ -216,6 +218,7 @@ export const DEFAULT_GAMIFICATION_SETTINGS: VocabGamificationSettings = {
   chestSize: 50,
   dailyGoal: 30,
   weeklyGoalDays: 7,
+  arcadeRoundCost: 3,
   shopItems: [
     { id: 'shop_stars', title: '25 Sterne aufs Konto', emoji: '⭐', diamonds: 20, starsReward: 25 },
     { id: 'shop_pocket', title: '2,00 € Taschengeld', emoji: '💶', diamonds: 20 },
@@ -671,6 +674,7 @@ export function normalizeGamificationSettings(raw?: Partial<VocabGamificationSet
     chestSize: clampInt(raw?.chestSize, DEFAULT_GAMIFICATION_SETTINGS.chestSize, 5, 200),
     dailyGoal: clampInt(rawDailyGoal, DEFAULT_GAMIFICATION_SETTINGS.dailyGoal, 1, 100),
     weeklyGoalDays: clampInt(rawWeeklyGoal, DEFAULT_GAMIFICATION_SETTINGS.weeklyGoalDays, 1, 7),
+    arcadeRoundCost: clampInt(raw?.arcadeRoundCost, DEFAULT_GAMIFICATION_SETTINGS.arcadeRoundCost, 0, 50),
     shopItems,
   };
 }
@@ -1215,6 +1219,55 @@ export function resolveExchangeRequest(params: {
     ...params.state,
     profilesByUser: nextProfiles,
     exchangeRequests: nextRequests,
+  };
+}
+
+/** Zieht Diamanten für eine Spielrunde in der Diamanten-Spielhalle ab (schützt reservierte Anfragen). */
+export function spendDiamondsForArcadeRound(params: {
+  state: VocabGamificationState;
+  userId: string;
+  gameTitle: string;
+  cost?: number;
+  now?: Date;
+}): { state: VocabGamificationState; spent: number } {
+  const now = params.now || new Date();
+  const cost = Math.max(0, Math.round(params.cost ?? params.state.settings.arcadeRoundCost ?? 3));
+  const profile = normalizeChildProfile(params.userId, params.state.profilesByUser[params.userId], now);
+
+  if (cost === 0) {
+    return { state: params.state, spent: 0 };
+  }
+
+  const reserved = reservedDiamondsForUser(params.state.exchangeRequests, params.userId);
+  const available = profile.diamonds - reserved;
+  if (cost > available) {
+    throw new Error(
+      reserved > 0
+        ? `Du hast nur ${Math.max(0, available)} freie Diamanten (${reserved} warten auf Eltern-Bestätigung). Eine Runde kostet ${cost} 💎.`
+        : `Du brauchst noch ${cost - profile.diamonds} Diamanten für eine Runde (${cost} 💎). Übe ein paar Wörter und hol sie dir!`
+    );
+  }
+
+  const updatedProfile: VocabChildGamification = {
+    ...profile,
+    diamonds: Math.max(0, profile.diamonds - cost),
+    history: appendHistory(profile.history, {
+      at: now.getTime(),
+      delta: -cost,
+      reason: `Spielhalle: ${params.gameTitle}`,
+      kind: 'arcade',
+    }),
+  };
+
+  return {
+    spent: cost,
+    state: {
+      ...params.state,
+      profilesByUser: {
+        ...params.state.profilesByUser,
+        [params.userId]: updatedProfile,
+      },
+    },
   };
 }
 

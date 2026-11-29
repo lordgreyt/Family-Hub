@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Check,
   Clock,
+  Gamepad2,
   Gift,
   Play,
   Send,
@@ -781,6 +783,7 @@ export const VocabTreasuryView: React.FC<VocabTreasuryViewProps> = ({
   onRequestExchange,
   onResolveRequest,
 }) => {
+  const navigate = useNavigate();
   const [note, setNote] = useState('');
   const [multiplier, setMultiplier] = useState(1);
   const [feedback, setFeedback] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
@@ -973,6 +976,73 @@ export const VocabTreasuryView: React.FC<VocabTreasuryViewProps> = ({
             = {settings.exchangeLabel}
           </div>
         </div>
+      </div>
+
+      {/* Diamanten-Spielhalle Shortcut Banner */}
+      <div
+        style={{
+          borderRadius: '22px',
+          padding: '1rem 1.1rem',
+          background: 'linear-gradient(135deg, #17153B 0%, #312E81 55%, #581C87 100%)',
+          border: '2px solid rgba(167, 139, 250, 0.5)',
+          boxShadow: '0 12px 26px rgba(23, 21, 59, 0.28)',
+          color: '#FFFFFF',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '0.85rem',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0, flex: 1 }}>
+          <img
+            src="/vocab-game/arcade-astro.png"
+            alt="Spielhalle"
+            style={{
+              width: '54px',
+              height: '54px',
+              objectFit: 'contain',
+              flexShrink: 0,
+              filter: 'drop-shadow(0 6px 12px rgba(56, 189, 248, 0.5))',
+            }}
+          />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.07em', textTransform: 'uppercase', color: '#38BDF8', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+              <Gamepad2 size={13} /> Neu: Diamanten-Spielhalle
+            </div>
+            <div style={{ fontSize: 'var(--font-base)', fontWeight: 900, marginTop: '0.1rem' }}>
+              5 Deluxe Mini-Games direkt spielen!
+            </div>
+            <div style={{ fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginTop: '0.15rem' }}>
+              {settings.arcadeRoundCost > 0
+                ? `Astro-Blaster, Sky-Hopper, Brick-Breaker, Thron-Verteidiger & Snake · ${settings.arcadeRoundCost} 💎 / Runde`
+                : 'Alle 5 Deluxe Mini-Games sind gerade kostenlos freigeschaltet!'}
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/spielhalle')}
+          style={{
+            height: '44px',
+            padding: '0 1.05rem',
+            borderRadius: '14px',
+            border: '1px solid rgba(255,255,255,0.3)',
+            background: 'linear-gradient(180deg, #34D399, #10B981)',
+            color: '#022C22',
+            fontSize: '13.5px',
+            fontWeight: 900,
+            fontFamily: 'inherit',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.4rem',
+            cursor: 'pointer',
+            boxShadow: '0 4px 0 #047857',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Play size={14} fill="currentColor" /> Zur Spielhalle
+        </button>
       </div>
 
       {/* Standard Exchange Card */}

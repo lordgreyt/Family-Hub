@@ -13,6 +13,7 @@ import {
   normalizeGamificationState,
   recordGamificationAnswer,
   resolveExchangeRequest,
+  spendDiamondsForArcadeRound,
 } from '../pages/vocabGamification';
 import type {
   AnswerGamificationOutcome,
@@ -27,6 +28,12 @@ import {
 } from '../pages/spellingEngine';
 import type { CustomSpellingWord, SpellingStoreState } from '../pages/spellingEngine';
 import type { SpellingTaskKind } from '../pages/spellingData';
+import {
+  normalizeArcadeStore,
+  recordArcadeScoreInStore,
+  type ArcadeGameId,
+  type ArcadeStoreState,
+} from '../components/Arcade/arcadeTypes';
 
 export type ThemeColor = 'indigo' | 'rose' | 'emerald' | 'amber' | 'cyan' | 'violet' | 'slate' | 'teal' | 'pink' | 'blue' | 'coral' | 'lime' | 'grape' | 'ocean' | 'sunset' | 'mint' | 'crimson' | 'gold';
 export type FontSize = 'small' | 'base' | 'large';
@@ -267,6 +274,7 @@ export type GradeBook = Record<string, GradeChildRecord>;
 
 const VOCAB_GAMIFICATION_KEY = '__gamification';
 const SPELLING_STORE_KEY = '__spelling_v1';
+const ARCADE_STORE_KEY = '__arcade_v1';
 
 export interface VocabularyEntry {
   id: string;
@@ -1608,7 +1616,7 @@ export const mockDb = {
     const raw = mockDb.getVocabularyRaw();
     return Object.fromEntries(
       Object.entries(raw)
-        .filter(([id, item]) => id !== VOCAB_GAMIFICATION_KEY && id !== SPELLING_STORE_KEY && Boolean(item) && typeof item === 'object')
+        .filter(([id, item]) => id !== VOCAB_GAMIFICATION_KEY && id !== SPELLING_STORE_KEY && id !== ARCADE_STORE_KEY && Boolean(item) && typeof item === 'object')
         .map(([id, item]) => {
           const s = item as VocabularySet;
           return [
@@ -1636,6 +1644,9 @@ export const mockDb = {
     }
     if (raw[SPELLING_STORE_KEY]) {
       nextStore[SPELLING_STORE_KEY] = raw[SPELLING_STORE_KEY];
+    }
+    if (raw[ARCADE_STORE_KEY]) {
+      nextStore[ARCADE_STORE_KEY] = raw[ARCADE_STORE_KEY];
     }
     set(DB_KEYS.VOCABULARY, nextStore);
   },
@@ -1787,6 +1798,9 @@ export const mockDb = {
     if (rawBefore[SPELLING_STORE_KEY]) {
       nextStore[SPELLING_STORE_KEY] = rawBefore[SPELLING_STORE_KEY];
     }
+    if (rawBefore[ARCADE_STORE_KEY]) {
+      nextStore[ARCADE_STORE_KEY] = rawBefore[ARCADE_STORE_KEY];
+    }
     set(DB_KEYS.VOCABULARY, nextStore);
 
     return outcome;
@@ -1869,6 +1883,33 @@ export const mockDb = {
     });
 
     return outcome;
+  },
+  // Diamanten-Spielhalle (5 Deluxe Mini-Games · Familien-Highscores & Runden-Bezahlung in Diamanten)
+  getArcadeStore: (): ArcadeStoreState => {
+    const raw = mockDb.getVocabularyRaw();
+    return normalizeArcadeStore(raw[ARCADE_STORE_KEY] as Partial<ArcadeStoreState> | undefined);
+  },
+  startArcadeRound: (userId: string, gameTitle: string): { spent: number } => {
+    const current = mockDb.getVocabGamification();
+    const { state, spent } = spendDiamondsForArcadeRound({
+      state: current,
+      userId,
+      gameTitle,
+    });
+    if (spent > 0) {
+      mockDb.saveVocabGamification(state);
+    }
+    return { spent };
+  },
+  recordArcadeScore: (userId: string, gameId: ArcadeGameId, score: number) => {
+    const raw = mockDb.getVocabularyRaw();
+    const current = normalizeArcadeStore(raw[ARCADE_STORE_KEY] as Partial<ArcadeStoreState> | undefined);
+    const result = recordArcadeScoreInStore({ store: current, gameId, userId, score });
+    set(DB_KEYS.VOCABULARY, {
+      ...raw,
+      [ARCADE_STORE_KEY]: result.store,
+    });
+    return result;
   },
   recordVocabularyAnswer: (setId: string, userId: string, entryId: string, correct: boolean, mode?: VocabularyLearnMode) => {
     if (setId === VOCAB_POOL_ID) {

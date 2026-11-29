@@ -18,6 +18,10 @@
     {
       "source": "/rechtschreibung",
       "destination": "/index.html"
+    },
+    {
+      "source": "/spielhalle",
+      "destination": "/index.html"
     }
   ],
   "functions": {

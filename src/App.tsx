@@ -21,6 +21,7 @@ import { SurgeryFinance } from './pages/SurgeryFinance';
 import { Grades } from './pages/Grades';
 import { Vocabulary } from './pages/Vocabulary';
 import { Spelling } from './pages/Spelling';
+import { Arcade } from './pages/Arcade';
 import { VictronProvider } from './context/VictronContext';
 import { initBackupService } from './services/backupService';
 
@@ -54,6 +55,7 @@ function App() {
               <Route path="/grades" element={<Grades />} />
               <Route path="/vokabeln" element={<Vocabulary />} />
               <Route path="/rechtschreibung" element={<Spelling />} />
+              <Route path="/spielhalle" element={<Arcade />} />
               <Route path="/vorrat" element={<Pantry />} />
               <Route path="/einkaufsliste" element={<Shopping />} />
               <Route path="/packliste" element={<PackingList />} />
