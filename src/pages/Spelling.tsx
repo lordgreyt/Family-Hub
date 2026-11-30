@@ -150,6 +150,13 @@ function SpellingCard({ task, kind, choices, autoSpeak, onAnswer }: SpellingCard
 
   const answerRef = useRef(onAnswer);
   answerRef.current = onAnswer;
+  const submittedRef = useRef(false);
+
+  const commitAnswer = (ok: boolean) => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    answerRef.current(ok, kind);
+  };
 
   const ttsAvailable = canSpeak();
   const isDictation = kind === 'dictation';
@@ -201,8 +208,9 @@ function SpellingCard({ task, kind, choices, autoSpeak, onAnswer }: SpellingCard
     if (autoSpeak && ttsAvailable && !isDictation && task.kingdom !== 'satz') {
       speakText(task.word, 'Deutsch', undefined, { rate: SPEECH_RATE_NORMAL });
     }
-    const timer = window.setTimeout(() => answerRef.current(true, kind), 1550);
+    const timer = window.setTimeout(() => commitAnswer(true), 1550);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, kind, autoSpeak, ttsAvailable, isDictation, task.word, task.kingdom]);
 
   const choose = (option: string) => {
@@ -680,7 +688,7 @@ function SpellingCard({ task, kind, choices, autoSpeak, onAnswer }: SpellingCard
       {result === 'wrong' && (
         <button
           type="button"
-          onClick={() => answerRef.current(false, kind)}
+          onClick={() => commitAnswer(false)}
           style={{
             height: '50px',
             borderRadius: '16px',

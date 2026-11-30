@@ -34,6 +34,15 @@ import {
   type ArcadeGameId,
   type ArcadeStoreState,
 } from '../components/Arcade/arcadeTypes';
+import {
+  ARCADE_STORE_KEY,
+  SPELLING_STORE_KEY,
+  VOCAB_GAMIFICATION_KEY,
+  isSafeRtdbKeySegment,
+  mergeVocabularySnapshots,
+  normalizeVocabularyRaw,
+  sanitizeFirebaseValue,
+} from './vocabSync';
 
 export type ThemeColor = 'indigo' | 'rose' | 'emerald' | 'amber' | 'cyan' | 'violet' | 'slate' | 'teal' | 'pink' | 'blue' | 'coral' | 'lime' | 'grape' | 'ocean' | 'sunset' | 'mint' | 'crimson' | 'gold';
 export type FontSize = 'small' | 'base' | 'large';
@@ -271,10 +280,6 @@ export interface GradeChildRecord {
 }
 
 export type GradeBook = Record<string, GradeChildRecord>;
-
-const VOCAB_GAMIFICATION_KEY = '__gamification';
-const SPELLING_STORE_KEY = '__spelling_v1';
-const ARCADE_STORE_KEY = '__arcade_v1';
 
 export interface VocabularyEntry {
   id: string;
@@ -616,17 +621,9 @@ function removePending(key: string) {
   }
 }
 
-// Firebase RTDB rejects undefined values — strip them recursively before any write
-function stripUndefined(obj: any): any {
-  if (Array.isArray(obj)) return obj.map(stripUndefined);
-  if (obj && typeof obj === 'object') {
-    const result: any = {};
-    for (const [key, value] of Object.entries(obj)) {
-      if (value !== undefined) result[key] = stripUndefined(value);
-    }
-    return result;
-  }
-  return obj;
+// Firebase RTDB rejects undefined / NaN / Infinity values — sanitize recursively before any write
+function stripUndefined<T>(obj: T): T {
+  return sanitizeFirebaseValue(obj);
 }
 
 // Atomic helper: Uses Firebase runTransaction to prevent race conditions from stale clients.
@@ -747,6 +744,92 @@ function adjustQuantity(key: string, id: string, delta: number): number {
   return applied;
 }
 
+// --- Vokabeln, Rechtschreibung, Gamification & Spielhalle (pfad-basiert & serialisiert) ----
+// Alle Schreibvorgänge unter `family_hub_vocabulary` laufen streng hintereinander als gezielte
+// Sub-Pfad-Updates (`firebaseUpdate`), damit:
+// 1) schnelle Antworten nacheinander sich nie überholen oder gegenseitig überschreiben,
+// 2) andere Familienmitglieder (z. B. Spielhalle / Vokabel-Editor) nie fremde Kinderprofile
+//    mit veralteten Ständen (37 -> 36) überschreiben,
+// 3) ein kurzer Mobilfunk-Aussetzer automatisch einmal erneut versucht wird und keinen
+//    blinden Rollback auf einen älteren Server-Stand auslöst.
+let vocabWriteQueue: Promise<void> = Promise.resolve();
+let vocabWriteSequence = 0;
+let lastVocabReconcileSig = '';
+let lastVocabReconcileAt = 0;
+
+function enqueueVocabularyPatch(
+  patch: Record<string, unknown>,
+  options: { isReconcile?: boolean } = {}
+): void {
+  const cleanPatch = sanitizeFirebaseValue(patch);
+  const patchKeys = Object.keys(cleanPatch);
+  if (patchKeys.length === 0) return;
+
+  const seq = ++vocabWriteSequence;
+  addPending(DB_KEYS.VOCABULARY);
+
+  vocabWriteQueue = vocabWriteQueue
+    .catch(() => {
+      /* Queue nach vorherigem Fehler stabil weiterführen */
+    })
+    .then(async () => {
+      const targetRef = ref(db, DB_KEYS.VOCABULARY);
+      const maxAttempts = options.isReconcile ? 1 : 2;
+      let lastError: unknown = null;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          await firebaseUpdate(targetRef, cleanPatch);
+          console.log(`✅ Cloud patch committed for ${DB_KEYS.VOCABULARY} (${patchKeys.length} path(s))`);
+          return;
+        } catch (e) {
+          lastError = e;
+          if (attempt < maxAttempts) {
+            console.warn(`⚠️ Retry ${attempt}/${maxAttempts - 1} for ${DB_KEYS.VOCABULARY} patch:`, e);
+            await new Promise(resolve => setTimeout(resolve, 600));
+          }
+        }
+      }
+
+      console.error(`❌ Firebase patch error for ${DB_KEYS.VOCABULARY}:`, lastError);
+      if (!options.isReconcile) {
+        notifyWriteFailed(DB_KEYS.VOCABULARY);
+        // Nur abgleichen, wenn inzwischen keine neueren Antworten in der Queue warten,
+        // und immer anti-regressiv mergen, damit kein Fortschritt (z. B. 37 -> 36) verschwindet.
+        if (seq === vocabWriteSequence) {
+          try {
+            const snap = await firebaseGet(targetRef);
+            if (snap.exists()) {
+              const localRaw = mockDb.getVocabularyRaw();
+              const { merged } = mergeVocabularySnapshots(localRaw, normalizeVocabularyRaw(snap.val()));
+              const currentLocal = localStorage.getItem(DB_KEYS.VOCABULARY);
+              const nextLocal = JSON.stringify(merged);
+              if (currentLocal !== nextLocal) {
+                localStorage.setItem(DB_KEYS.VOCABULARY, nextLocal);
+                window.dispatchEvent(new Event('db_updated'));
+              }
+            }
+          } catch (e2) {
+            console.error(`Failed to reconcile ${DB_KEYS.VOCABULARY} from server:`, e2);
+          }
+        }
+      }
+    })
+    .finally(() => {
+      removePending(DB_KEYS.VOCABULARY);
+    });
+}
+
+function patchVocabulary(
+  nextRaw: Record<string, unknown>,
+  firebasePatch: Record<string, unknown>
+): void {
+  lastVocabReconcileSig = '';
+  localStorage.setItem(DB_KEYS.VOCABULARY, JSON.stringify(nextRaw));
+  window.dispatchEvent(new Event('db_updated'));
+  enqueueVocabularyPatch(firebasePatch);
+}
+
 let isInitialized = false;
 let rootUnsubscribe: (() => void) | null = null;
 
@@ -820,6 +903,36 @@ export const initFirebase = async (force = false) => {
           return;
         }
         if (remoteData[key] !== undefined) {
+          // Für Vokabeln, Rechtschreibung, Diamanten & Spielhalle: Anti-Regression-Merge,
+          // damit kein veralteter Snapshot von einem anderen Gerät oder nach kurzem Verbindungsabbruch
+          // den Lernfortschritt eines Kindes (z. B. Truhenzähler 37 -> 36) zurücksetzt.
+          if (key === DB_KEYS.VOCABULARY) {
+            const localRaw = mockDb.getVocabularyRaw();
+            const remoteRaw = normalizeVocabularyRaw(remoteData[key]);
+            const { merged, reconcilePatch } = mergeVocabularySnapshots(localRaw, remoteRaw);
+            const currentLocal = localStorage.getItem(key);
+            const newLocal = JSON.stringify(merged);
+            if (currentLocal !== newLocal) {
+              localStorage.setItem(key, newLocal);
+              changed = true;
+            }
+            const reconcileKeys = Object.keys(reconcilePatch);
+            if (reconcileKeys.length > 0) {
+              const signature = JSON.stringify(reconcilePatch);
+              const now = Date.now();
+              if (signature !== lastVocabReconcileSig || now - lastVocabReconcileAt > 30_000) {
+                lastVocabReconcileSig = signature;
+                lastVocabReconcileAt = now;
+                console.warn(
+                  `🛡️ Anti-Regression: lokaler Lernstand war neuer als Cloud-Snapshot – heile Pfade:`,
+                  reconcileKeys
+                );
+                enqueueVocabularyPatch(reconcilePatch, { isReconcile: true });
+              }
+            }
+            return;
+          }
+
           const currentLocal = localStorage.getItem(key);
           const newLocal = JSON.stringify(remoteData[key]);
           if (currentLocal !== newLocal) {
@@ -1472,6 +1585,7 @@ export const mockDb = {
 
   // Full restore: import a complete JSON backup snapshot
   importAllData: (dump: Record<string, any>) => {
+    lastVocabReconcileSig = '';
     const allKeys = Object.values(DB_KEYS) as string[];
     const extraKeys = ['victron_cache'];
     const allWritableKeys = [...allKeys, ...extraKeys];
@@ -1607,10 +1721,7 @@ export const mockDb = {
   // Shared vocabulary pool, per-user spaced-repetition progress & child gamification
   getVocabularyRaw: (): Record<string, unknown> => {
     const data = get<Record<string, unknown> | VocabularySet[]>(DB_KEYS.VOCABULARY, {});
-    if (Array.isArray(data)) {
-      return Object.fromEntries(data.filter(item => item && item.id).map(item => [item.id, item]));
-    }
-    return data && typeof data === 'object' ? { ...data } : {};
+    return normalizeVocabularyRaw(data);
   },
   getVocabularyStore: (): VocabularyStore => {
     const raw = mockDb.getVocabularyRaw();
@@ -1631,13 +1742,14 @@ export const mockDb = {
   getVocabularyPool: (): VocabularySet => consolidateVocabularyPool(mockDb.getVocabularySets()),
   saveVocabularyPool: (pool: VocabularySet) => {
     const raw = mockDb.getVocabularyRaw();
+    const savedPool: VocabularySet = {
+      ...pool,
+      id: VOCAB_POOL_ID,
+      title: 'Vokabel-Pool',
+      updatedAt: Date.now(),
+    };
     const nextStore: Record<string, unknown> = {
-      [VOCAB_POOL_ID]: {
-        ...pool,
-        id: VOCAB_POOL_ID,
-        title: 'Vokabel-Pool',
-        updatedAt: Date.now(),
-      },
+      [VOCAB_POOL_ID]: savedPool,
     };
     if (raw[VOCAB_GAMIFICATION_KEY]) {
       nextStore[VOCAB_GAMIFICATION_KEY] = raw[VOCAB_GAMIFICATION_KEY];
@@ -1648,20 +1760,44 @@ export const mockDb = {
     if (raw[ARCADE_STORE_KEY]) {
       nextStore[ARCADE_STORE_KEY] = raw[ARCADE_STORE_KEY];
     }
-    set(DB_KEYS.VOCABULARY, nextStore);
+    const patch: Record<string, unknown> = {
+      [VOCAB_POOL_ID]: savedPool,
+    };
+    for (const legacyId of Object.keys(raw)) {
+      if (
+        legacyId !== VOCAB_POOL_ID &&
+        legacyId !== VOCAB_GAMIFICATION_KEY &&
+        legacyId !== SPELLING_STORE_KEY &&
+        legacyId !== ARCADE_STORE_KEY &&
+        isSafeRtdbKeySegment(legacyId)
+      ) {
+        patch[legacyId] = null;
+      }
+    }
+    patchVocabulary(nextStore, patch);
   },
   saveVocabularySet: (vocabularySet: VocabularySet) => {
     const raw = mockDb.getVocabularyRaw();
-    set(DB_KEYS.VOCABULARY, {
+    const updatedSet: VocabularySet = { ...vocabularySet, updatedAt: Date.now() };
+    const nextRaw: Record<string, unknown> = {
       ...raw,
-      [vocabularySet.id]: { ...vocabularySet, updatedAt: Date.now() },
-    });
+      [vocabularySet.id]: updatedSet,
+    };
+    if (isSafeRtdbKeySegment(vocabularySet.id)) {
+      patchVocabulary(nextRaw, { [vocabularySet.id]: updatedSet });
+    } else {
+      set(DB_KEYS.VOCABULARY, nextRaw);
+    }
   },
   deleteVocabularySet: (id: string) => {
     const raw = mockDb.getVocabularyRaw();
     if (!raw[id]) return;
     delete raw[id];
-    set(DB_KEYS.VOCABULARY, raw);
+    if (isSafeRtdbKeySegment(id)) {
+      patchVocabulary(raw, { [id]: null });
+    } else {
+      set(DB_KEYS.VOCABULARY, raw);
+    }
   },
   getVocabGamification: (): VocabGamificationState => {
     const raw = mockDb.getVocabularyRaw();
@@ -1669,30 +1805,43 @@ export const mockDb = {
   },
   saveVocabGamification: (gamification: VocabGamificationState) => {
     const raw = mockDb.getVocabularyRaw();
-    set(DB_KEYS.VOCABULARY, {
-      ...raw,
-      [VOCAB_GAMIFICATION_KEY]: gamification,
-    });
+    patchVocabulary(
+      { ...raw, [VOCAB_GAMIFICATION_KEY]: gamification },
+      { [VOCAB_GAMIFICATION_KEY]: gamification }
+    );
   },
   saveVocabGamificationSettings: (settings: VocabGamificationSettings) => {
+    const raw = mockDb.getVocabularyRaw();
     const current = mockDb.getVocabGamification();
-    mockDb.saveVocabGamification({
+    const nextSettings = normalizeGamificationSettings(settings);
+    const nextGam: VocabGamificationState = {
       ...current,
-      settings: normalizeGamificationSettings(settings),
-    });
+      settings: nextSettings,
+    };
+    patchVocabulary(
+      { ...raw, [VOCAB_GAMIFICATION_KEY]: nextGam },
+      { [`${VOCAB_GAMIFICATION_KEY}/settings`]: nextSettings }
+    );
   },
   claimVocabChest: (userId: string, chestId: string) => {
+    const raw = mockDb.getVocabularyRaw();
     const current = mockDb.getVocabGamification();
     const profile = normalizeChildProfile(userId, current.profilesByUser[userId]);
     const claimed = claimPendingChest(profile, chestId);
     if (!claimed.chest) return claimed;
-    mockDb.saveVocabGamification({
+    const nextGam: VocabGamificationState = {
       ...current,
       profilesByUser: {
         ...current.profilesByUser,
         [userId]: claimed.profile,
       },
-    });
+    };
+    patchVocabulary(
+      { ...raw, [VOCAB_GAMIFICATION_KEY]: nextGam },
+      isSafeRtdbKeySegment(userId)
+        ? { [`${VOCAB_GAMIFICATION_KEY}/profilesByUser/${userId}`]: claimed.profile }
+        : { [VOCAB_GAMIFICATION_KEY]: nextGam }
+    );
     return claimed;
   },
   requestVocabDiamondExchange: (params: {
@@ -1703,9 +1852,13 @@ export const mockDb = {
     starsReward?: number;
     note?: string;
   }): VocabDiamondExchangeRequest => {
+    const raw = mockDb.getVocabularyRaw();
     const current = mockDb.getVocabGamification();
     const { state, request } = createExchangeRequest({ state: current, ...params });
-    mockDb.saveVocabGamification(state);
+    patchVocabulary(
+      { ...raw, [VOCAB_GAMIFICATION_KEY]: state },
+      { [`${VOCAB_GAMIFICATION_KEY}/exchangeRequests`]: state.exchangeRequests }
+    );
     return request;
   },
   resolveVocabDiamondExchange: (
@@ -1713,10 +1866,26 @@ export const mockDb = {
     decision: 'APPROVED' | 'REJECTED',
     resolvedBy: string
   ) => {
+    const raw = mockDb.getVocabularyRaw();
     const current = mockDb.getVocabGamification();
     const target = current.exchangeRequests.find(r => r.id === requestId);
     const next = resolveExchangeRequest({ state: current, requestId, decision, resolvedBy });
-    mockDb.saveVocabGamification(next);
+
+    const shouldUpdateProfile = decision === 'APPROVED' && Boolean(target && target.status === 'PENDING');
+    let patch: Record<string, unknown>;
+    if (shouldUpdateProfile && target) {
+      if (isSafeRtdbKeySegment(target.userId)) {
+        patch = {
+          [`${VOCAB_GAMIFICATION_KEY}/exchangeRequests`]: next.exchangeRequests,
+          [`${VOCAB_GAMIFICATION_KEY}/profilesByUser/${target.userId}`]: next.profilesByUser[target.userId],
+        };
+      } else {
+        patch = { [VOCAB_GAMIFICATION_KEY]: next };
+      }
+    } else {
+      patch = { [`${VOCAB_GAMIFICATION_KEY}/exchangeRequests`]: next.exchangeRequests };
+    }
+    patchVocabulary({ ...raw, [VOCAB_GAMIFICATION_KEY]: next }, patch);
 
     // Falls der Wunsch-Tausch Sterne vergibt, diese automatisch aufs Sternekonto buchen!
     if (decision === 'APPROVED' && target && target.status === 'PENDING' && (target.starsReward || 0) > 0) {
@@ -1736,6 +1905,7 @@ export const mockDb = {
     mode?: VocabularyLearnMode,
     options?: { countForGamification?: boolean }
   ): AnswerGamificationOutcome | null => {
+    const rawBefore = mockDb.getVocabularyRaw();
     const pool = mockDb.getVocabularyPool();
     if (!pool.entries.some(entry => entry.id === entryId)) return null;
 
@@ -1790,7 +1960,20 @@ export const mockDb = {
       };
     }
 
-    const rawBefore = mockDb.getVocabularyRaw();
+    const legacySetIds = Object.keys(rawBefore).filter(
+      id =>
+        id !== VOCAB_POOL_ID &&
+        id !== VOCAB_GAMIFICATION_KEY &&
+        id !== SPELLING_STORE_KEY &&
+        id !== ARCADE_STORE_KEY
+    );
+    const existingPool = rawBefore[VOCAB_POOL_ID] as Partial<VocabularySet> | undefined;
+    const poolAlreadyHasEntry = Boolean(
+      existingPool &&
+      Array.isArray(existingPool.entries) &&
+      existingPool.entries.some(e => e && e.id === entryId)
+    );
+
     const nextStore: Record<string, unknown> = {
       [VOCAB_POOL_ID]: updatedPool,
       [VOCAB_GAMIFICATION_KEY]: nextGam,
@@ -1801,7 +1984,29 @@ export const mockDb = {
     if (rawBefore[ARCADE_STORE_KEY]) {
       nextStore[ARCADE_STORE_KEY] = rawBefore[ARCADE_STORE_KEY];
     }
-    set(DB_KEYS.VOCABULARY, nextStore);
+
+    const patch: Record<string, unknown> = {};
+    if (poolAlreadyHasEntry && legacySetIds.length === 0 && isSafeRtdbKeySegment(userId) && isSafeRtdbKeySegment(entryId)) {
+      patch[`${VOCAB_POOL_ID}/progressByUser/${userId}/${entryId}`] = progress;
+      patch[`${VOCAB_POOL_ID}/updatedAt`] = now;
+    } else {
+      patch[VOCAB_POOL_ID] = updatedPool;
+      for (const legacyId of legacySetIds) {
+        if (isSafeRtdbKeySegment(legacyId)) {
+          patch[legacyId] = null;
+        }
+      }
+    }
+
+    if (outcome) {
+      if (isSafeRtdbKeySegment(userId)) {
+        patch[`${VOCAB_GAMIFICATION_KEY}/profilesByUser/${userId}`] = outcome.profile;
+      } else {
+        patch[VOCAB_GAMIFICATION_KEY] = nextGam;
+      }
+    }
+
+    patchVocabulary(nextStore, patch);
 
     return outcome;
   },
@@ -1814,13 +2019,16 @@ export const mockDb = {
   saveSpellingCustomWords: (customWords: CustomSpellingWord[]) => {
     const raw = mockDb.getVocabularyRaw();
     const current = normalizeSpellingStore(raw[SPELLING_STORE_KEY] as Partial<SpellingStoreState> | undefined);
-    set(DB_KEYS.VOCABULARY, {
-      ...raw,
-      [SPELLING_STORE_KEY]: {
-        ...current,
-        customWords,
+    patchVocabulary(
+      {
+        ...raw,
+        [SPELLING_STORE_KEY]: {
+          ...current,
+          customWords,
+        },
       },
-    });
+      { [`${SPELLING_STORE_KEY}/customWords`]: customWords }
+    );
   },
   recordSpellingAnswer: (
     userId: string,
@@ -1876,11 +2084,27 @@ export const mockDb = {
       },
     };
 
-    set(DB_KEYS.VOCABULARY, {
-      ...raw,
-      [VOCAB_GAMIFICATION_KEY]: nextGam,
-      [SPELLING_STORE_KEY]: nextSpelling,
-    });
+    const patch: Record<string, unknown> = {};
+    if (isSafeRtdbKeySegment(userId)) {
+      patch[`${VOCAB_GAMIFICATION_KEY}/profilesByUser/${userId}`] = outcome.profile;
+      if (isSafeRtdbKeySegment(taskId)) {
+        patch[`${SPELLING_STORE_KEY}/progressByUser/${userId}/${taskId}`] = updatedProgress;
+      } else {
+        patch[`${SPELLING_STORE_KEY}/progressByUser/${userId}`] = nextSpelling.progressByUser[userId];
+      }
+    } else {
+      patch[VOCAB_GAMIFICATION_KEY] = nextGam;
+      patch[SPELLING_STORE_KEY] = nextSpelling;
+    }
+
+    patchVocabulary(
+      {
+        ...raw,
+        [VOCAB_GAMIFICATION_KEY]: nextGam,
+        [SPELLING_STORE_KEY]: nextSpelling,
+      },
+      patch
+    );
 
     return outcome;
   },
@@ -1893,6 +2117,7 @@ export const mockDb = {
     if (isAdult) {
       return { spent: 0 };
     }
+    const raw = mockDb.getVocabularyRaw();
     const current = mockDb.getVocabGamification();
     const { state, spent } = spendDiamondsForArcadeRound({
       state: current,
@@ -1901,7 +2126,12 @@ export const mockDb = {
       isAdult,
     });
     if (spent > 0) {
-      mockDb.saveVocabGamification(state);
+      patchVocabulary(
+        { ...raw, [VOCAB_GAMIFICATION_KEY]: state },
+        isSafeRtdbKeySegment(userId)
+          ? { [`${VOCAB_GAMIFICATION_KEY}/profilesByUser/${userId}`]: state.profilesByUser[userId] }
+          : { [VOCAB_GAMIFICATION_KEY]: state }
+      );
     }
     return { spent };
   },
@@ -1909,10 +2139,16 @@ export const mockDb = {
     const raw = mockDb.getVocabularyRaw();
     const current = normalizeArcadeStore(raw[ARCADE_STORE_KEY] as Partial<ArcadeStoreState> | undefined);
     const result = recordArcadeScoreInStore({ store: current, gameId, userId, score });
-    set(DB_KEYS.VOCABULARY, {
-      ...raw,
-      [ARCADE_STORE_KEY]: result.store,
-    });
+    const entry = result.store.scoresByGame[gameId][userId];
+    patchVocabulary(
+      {
+        ...raw,
+        [ARCADE_STORE_KEY]: result.store,
+      },
+      isSafeRtdbKeySegment(userId)
+        ? { [`${ARCADE_STORE_KEY}/scoresByGame/${gameId}/${userId}`]: entry }
+        : { [ARCADE_STORE_KEY]: result.store }
+    );
     return result;
   },
   recordVocabularyAnswer: (setId: string, userId: string, entryId: string, correct: boolean, mode?: VocabularyLearnMode) => {
@@ -1949,7 +2185,16 @@ export const mockDb = {
         },
       },
     };
-    set(DB_KEYS.VOCABULARY, raw);
+    if (isSafeRtdbKeySegment(setId) && isSafeRtdbKeySegment(userId) && isSafeRtdbKeySegment(entryId)) {
+      patchVocabulary(raw, {
+        [`${setId}/progressByUser/${userId}/${entryId}`]: progress,
+        [`${setId}/updatedAt`]: now,
+      });
+    } else if (isSafeRtdbKeySegment(setId)) {
+      patchVocabulary(raw, { [setId]: raw[setId] });
+    } else {
+      set(DB_KEYS.VOCABULARY, raw);
+    }
   },
 };
 
