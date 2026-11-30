@@ -1014,9 +1014,11 @@ export const VocabTreasuryView: React.FC<VocabTreasuryViewProps> = ({
               5 Deluxe Mini-Games direkt spielen!
             </div>
             <div style={{ fontSize: '12px', fontWeight: 600, color: '#CBD5E1', marginTop: '0.15rem' }}>
-              {settings.arcadeRoundCost > 0
-                ? `Astro-Blaster, Sky-Hopper, Brick-Breaker, Thron-Verteidiger & Snake · ${settings.arcadeRoundCost} 💎 / Runde`
-                : 'Alle 5 Deluxe Mini-Games sind gerade kostenlos freigeschaltet!'}
+              {isAdult
+                ? `Für Eltern immer kostenlos! (Kinder: ${settings.arcadeRoundCost} 💎 / Runde)`
+                : settings.arcadeRoundCost > 0
+                  ? `Astro-Blaster, Sky-Hopper, Brick-Breaker, Thron-Verteidiger & Snake · ${settings.arcadeRoundCost} 💎 / Runde`
+                  : 'Alle 5 Deluxe Mini-Games sind gerade kostenlos freigeschaltet!'}
             </div>
           </div>
         </div>

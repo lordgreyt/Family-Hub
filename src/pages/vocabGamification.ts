@@ -1222,14 +1222,18 @@ export function resolveExchangeRequest(params: {
   };
 }
 
-/** Zieht Diamanten für eine Spielrunde in der Diamanten-Spielhalle ab (schützt reservierte Anfragen). */
+/** Zieht Diamanten für eine Spielrunde in der Diamanten-Spielhalle ab (schützt reservierte Anfragen; Eltern spielen kostenlos). */
 export function spendDiamondsForArcadeRound(params: {
   state: VocabGamificationState;
   userId: string;
   gameTitle: string;
   cost?: number;
+  isAdult?: boolean;
   now?: Date;
 }): { state: VocabGamificationState; spent: number } {
+  if (params.isAdult) {
+    return { state: params.state, spent: 0 };
+  }
   const now = params.now || new Date();
   const cost = Math.max(0, Math.round(params.cost ?? params.state.settings.arcadeRoundCost ?? 3));
   const profile = normalizeChildProfile(params.userId, params.state.profilesByUser[params.userId], now);

@@ -5,6 +5,7 @@ import {
   BookOpen,
   Crown,
   Gamepad2,
+  Music,
   Play,
   RotateCcw,
   Settings,
@@ -28,7 +29,14 @@ import {
   type ArcadeGameMeta,
   type ArcadeStoreState,
 } from '../components/Arcade/arcadeTypes';
-import { sfxNewRecord } from '../components/Arcade/arcadeSounds';
+import {
+  isArcadeMusicMuted,
+  setArcadeMusicMuted,
+  sfxNewRecord,
+  startArcadeMusic,
+  stopArcadeMusic,
+} from '../components/Arcade/arcadeSounds';
+import { preloadArcadeSprites } from '../components/Arcade/arcadeGfx';
 import { AstroBlasterGame } from '../components/Arcade/games/AstroBlasterGame';
 import { SkyHopperGame } from '../components/Arcade/games/SkyHopperGame';
 import { NeonBreakerGame } from '../components/Arcade/games/NeonBreakerGame';
@@ -58,6 +66,7 @@ export const Arcade: React.FC = () => {
   const [arcadeStore, setArcadeStore] = useState<ArcadeStoreState>(() => mockDb.getArcadeStore());
   const [users, setUsers] = useState<User[]>(() => mockDb.getUsers());
   const [muted, setMuted] = useState<boolean>(() => isVocabSfxMuted());
+  const [musicMuted, setMusicMuted] = useState<boolean>(() => isArcadeMusicMuted());
 
   const [activeGameId, setActiveGameId] = useState<ArcadeGameId | null>(null);
   const [roundKey, setRoundKey] = useState(0);
@@ -74,8 +83,31 @@ export const Arcade: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    preloadArcadeSprites([
+      '/vocab-game/sprite-ship.png',
+      '/vocab-game/sprite-alien-boss.png',
+      '/vocab-game/sprite-alien-scout.png',
+      '/vocab-game/sprite-meteor.png',
+      '/vocab-game/sprite-cloud-monster.png',
+      '/vocab-game/sprite-goblin.png',
+      '/vocab-game/sprite-orc.png',
+      '/vocab-game/sprite-shaman.png',
+      '/vocab-game/sprite-snake-head.png',
+      '/vocab-game/sprite-tower-arrow.png',
+      '/vocab-game/sprite-tower-ice.png',
+      '/vocab-game/arcade-tower.png',
+      '/vocab-game/arcade-hopper.png',
+      '/vocab-game/hero-owl.png',
+      '/vocab-game/word-throne.png',
+      '/vocab-game/boss-dragon.png',
+      '/vocab-game/diamond.png',
+      '/vocab-game/flame.png',
+    ]);
     window.addEventListener('db_updated', refreshData);
-    return () => window.removeEventListener('db_updated', refreshData);
+    return () => {
+      window.removeEventListener('db_updated', refreshData);
+      stopArcadeMusic();
+    };
   }, [refreshData]);
 
   const userMap = useMemo(() => {
@@ -84,6 +116,7 @@ export const Arcade: React.FC = () => {
     return map;
   }, [users]);
 
+  const isAdult = !user?.isChild;
   const userId = user?.id || '';
   const profile = useMemo(
     () => normalizeChildProfile(userId, gamification.profilesByUser[userId]),
@@ -94,8 +127,9 @@ export const Arcade: React.FC = () => {
     [gamification.exchangeRequests, userId]
   );
   const availableDiamonds = Math.max(0, profile.diamonds - reserved);
-  const roundCost = gamification.settings.arcadeRoundCost;
-  const canAfford = availableDiamonds >= roundCost;
+  const configuredRoundCost = gamification.settings.arcadeRoundCost;
+  const roundCost = isAdult ? 0 : configuredRoundCost;
+  const canAfford = isAdult || availableDiamonds >= roundCost;
 
   const activeGame: ArcadeGameMeta | null = useMemo(
     () => ARCADE_GAMES.find(g => g.id === activeGameId) || null,
@@ -106,18 +140,33 @@ export const Arcade: React.FC = () => {
     const next = !muted;
     setVocabSfxMuted(next);
     setMuted(next);
+    if (next) {
+      stopArcadeMusic();
+    } else if (activeGameId && !roundResult && !musicMuted) {
+      startArcadeMusic(activeGameId);
+    }
+  };
+
+  const toggleMusic = () => {
+    const next = !musicMuted;
+    setArcadeMusicMuted(next);
+    setMusicMuted(next);
+    if (!next && !muted && activeGameId && !roundResult) {
+      startArcadeMusic(activeGameId);
+    }
   };
 
   const launchGame = (game: ArcadeGameMeta) => {
     if (!user) return;
     setErrorMsg(null);
     try {
-      mockDb.startArcadeRound(user.id, game.title);
+      mockDb.startArcadeRound(user.id, game.title, isAdult);
       refreshData();
       setActiveGameId(game.id);
       setRoundResult(null);
       setConfirmExit(false);
       setRoundKey(k => k + 1);
+      startArcadeMusic(game.id);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Runde konnte nicht gestartet werden.');
@@ -129,6 +178,7 @@ export const Arcade: React.FC = () => {
       if (!user || !activeGameId) return;
       if (finishedRoundRef.current === roundKey) return;
       finishedRoundRef.current = roundKey;
+      stopArcadeMusic();
 
       const res = mockDb.recordArcadeScore(user.id, activeGameId, score);
       refreshData();
@@ -149,6 +199,7 @@ export const Arcade: React.FC = () => {
   );
 
   const exitToHub = () => {
+    stopArcadeMusic();
     setActiveGameId(null);
     setRoundResult(null);
     setConfirmExit(false);
@@ -252,25 +303,66 @@ export const Arcade: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
-            <span
-              title={`${availableDiamonds} freie Diamanten`}
+            {isAdult ? (
+              <span
+                style={{
+                  height: '34px',
+                  padding: '0 0.65rem',
+                  borderRadius: '999px',
+                  background: 'rgba(250, 204, 21, 0.2)',
+                  border: '1px solid rgba(250, 204, 21, 0.5)',
+                  color: '#FEF08A',
+                  fontSize: '11.5px',
+                  fontWeight: 900,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                }}
+              >
+                <Crown size={13} /> Gratis
+              </span>
+            ) : (
+              <span
+                title={`${availableDiamonds} freie Diamanten`}
+                style={{
+                  height: '34px',
+                  padding: '0 0.6rem',
+                  borderRadius: '999px',
+                  background: 'rgba(14, 165, 233, 0.25)',
+                  border: '1px solid rgba(125, 211, 252, 0.5)',
+                  fontSize: '13px',
+                  fontWeight: 900,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {availableDiamonds}
+                <img src="/vocab-game/diamond.png" alt="" style={{ width: '16px', height: '16px' }} />
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleMusic}
+              aria-label={musicMuted ? 'Musik einschalten' : 'Musik ausschalten'}
+              title={musicMuted ? 'Musik einschalten' : 'Musik ausschalten'}
               style={{
+                width: '34px',
                 height: '34px',
-                padding: '0 0.6rem',
-                borderRadius: '999px',
-                background: 'rgba(14, 165, 233, 0.25)',
-                border: '1px solid rgba(125, 211, 252, 0.5)',
-                fontSize: '13px',
-                fontWeight: 900,
+                borderRadius: '10px',
+                border: '1px solid rgba(255,255,255,0.2)',
+                background: musicMuted || muted ? 'rgba(255,255,255,0.06)' : 'rgba(168, 85, 247, 0.35)',
+                color: musicMuted || muted ? '#64748B' : '#E9D5FF',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '0.25rem',
-                fontVariantNumeric: 'tabular-nums',
+                justifyContent: 'center',
+                cursor: 'pointer',
               }}
             >
-              {availableDiamonds}
-              <img src="/vocab-game/diamond.png" alt="" style={{ width: '16px', height: '16px' }} />
-            </span>
+              <Music size={15} />
+            </button>
 
             <button
               type="button"
@@ -311,7 +403,9 @@ export const Arcade: React.FC = () => {
             }}
           >
             <span style={{ fontSize: '12.5px', fontWeight: 800 }}>
-              Runde wirklich abbrechen? Der Einsatz ({roundCost} 💎) wird nicht erstattet.
+              {roundCost > 0
+                ? `Runde wirklich abbrechen? Der Einsatz (${roundCost} 💎) wird nicht erstattet.`
+                : 'Laufende Spielrunde wirklich beenden?'}
             </span>
             <div style={{ display: 'flex', gap: '0.4rem' }}>
               <button
@@ -783,53 +877,96 @@ export const Arcade: React.FC = () => {
                 Diamanten-Spielhalle
               </h2>
               <div style={{ fontSize: '12.5px', fontWeight: 600, color: '#CBD5E1', marginTop: '0.2rem' }}>
-                {roundCost > 0
-                  ? `Jede Spielrunde kostet ${roundCost} Diamanten aus deinem persönlichen Lern-Konto.`
-                  : 'Aktuell ist Freispiel aktiv (0 Diamanten pro Runde)!'}
+                {isAdult
+                  ? `Für Eltern komplett kostenlos (0 💎) · Kinder zahlen ${configuredRoundCost} 💎 pro Runde.`
+                  : roundCost > 0
+                    ? `Jede Spielrunde kostet ${roundCost} Diamanten aus deinem persönlichen Lern-Konto.`
+                    : 'Aktuell ist Freispiel aktiv (0 Diamanten pro Runde)!'}
               </div>
             </div>
           </div>
 
-          {/* Right Controls: Diamond Balance + Mute + Parent Settings Shortcut */}
+          {/* Right Controls: Diamond Balance / Parent Free Badge + Music + Mute + Parent Settings Shortcut */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <div
-              style={{
-                padding: '0.45rem 0.9rem',
-                borderRadius: '18px',
-                background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.16))',
-                border: '1.5px solid rgba(125, 211, 252, 0.55)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-                boxShadow: '0 6px 16px rgba(14, 165, 233, 0.22)',
-              }}
-            >
-              <img
-                src="/vocab-game/diamond.png"
-                alt="Diamanten"
+            {isAdult ? (
+              <div
                 style={{
-                  width: '32px',
-                  height: '32px',
-                  objectFit: 'contain',
-                  filter: 'drop-shadow(0 0 10px rgba(56, 189, 248, 0.85))',
+                  padding: '0.45rem 0.9rem',
+                  borderRadius: '18px',
+                  background: 'linear-gradient(135deg, rgba(250, 204, 21, 0.24), rgba(245, 158, 11, 0.14))',
+                  border: '1.5px solid rgba(250, 204, 21, 0.55)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  color: '#FEF08A',
                 }}
-              />
-              <div>
-                <div
-                  style={{
-                    fontSize: '1.35rem',
-                    fontWeight: 900,
-                    lineHeight: 1,
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
-                >
-                  {availableDiamonds}
-                </div>
-                <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#BAE6FD', marginTop: '2px' }}>
-                  {reserved > 0 ? `frei (+${reserved} reserv.)` : `${user.id}s Diamanten`}
+              >
+                <Crown size={24} />
+                <div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 900, lineHeight: 1.1 }}>Eltern-Freispiel</div>
+                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#FDE68A' }}>Immer 0 💎</div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div
+                style={{
+                  padding: '0.45rem 0.9rem',
+                  borderRadius: '18px',
+                  background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.16))',
+                  border: '1.5px solid rgba(125, 211, 252, 0.55)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  boxShadow: '0 6px 16px rgba(14, 165, 233, 0.22)',
+                }}
+              >
+                <img
+                  src="/vocab-game/diamond.png"
+                  alt="Diamanten"
+                  style={{
+                    width: '32px',
+                    height: '32px',
+                    objectFit: 'contain',
+                    filter: 'drop-shadow(0 0 10px rgba(56, 189, 248, 0.85))',
+                  }}
+                />
+                <div>
+                  <div
+                    style={{
+                      fontSize: '1.35rem',
+                      fontWeight: 900,
+                      lineHeight: 1,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {availableDiamonds}
+                  </div>
+                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#BAE6FD', marginTop: '2px' }}>
+                    {reserved > 0 ? `frei (+${reserved} reserv.)` : `${user.id}s Diamanten`}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleMusic}
+              title={musicMuted ? 'Spielmusik einschalten' : 'Spielmusik ausschalten'}
+              style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '14px',
+                border: '1.5px solid rgba(255,255,255,0.2)',
+                background: musicMuted || muted ? 'rgba(15, 23, 42, 0.55)' : 'rgba(168, 85, 247, 0.35)',
+                color: musicMuted || muted ? '#64748B' : '#E9D5FF',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <Music size={18} />
+            </button>
 
             <button
               type="button"
@@ -851,11 +988,11 @@ export const Arcade: React.FC = () => {
               {muted ? <VolumeX size={19} /> : <Volume2 size={19} />}
             </button>
 
-            {!user.isChild && (
+            {isAdult && (
               <button
                 type="button"
                 onClick={() => navigate('/setup')}
-                title="Rundenpreis in den Eltern-Einstellungen ändern"
+                title="Rundenpreis für Kinder in den Eltern-Einstellungen ändern"
                 style={{
                   height: '44px',
                   padding: '0 0.85rem',
@@ -872,7 +1009,7 @@ export const Arcade: React.FC = () => {
                   cursor: 'pointer',
                 }}
               >
-                <Settings size={15} /> {roundCost} 💎/Runde
+                <Settings size={15} /> Kinder: {configuredRoundCost} 💎
               </button>
             )}
           </div>

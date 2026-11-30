@@ -6,9 +6,11 @@ import {
   sfxGameOver,
   sfxHit,
   sfxLaser,
+  sfxLevelUp,
   sfxPowerup,
   sfxStart,
 } from '../arcadeSounds';
+import { JuiceSystem, drawGlossyStar, drawPowerOrb } from '../arcadeGfx';
 
 interface NeonBreakerGameProps {
   onFinish: (score: number, stats: string) => void;
@@ -25,6 +27,10 @@ interface Brick {
   maxHp: number;
   kind: 'normal' | 'armor' | 'bomb' | 'gold';
   color: string;
+  darkColor: string;
+  hitFlash: number;
+  spawnDelay: number;
+  spawnAnim: number;
 }
 
 interface Ball {
@@ -33,6 +39,9 @@ interface Ball {
   vx: number;
   vy: number;
   r: number;
+  stuckToPaddle: boolean;
+  stuckOffset: number;
+  stuckTimer: number;
   trail: Array<{ x: number; y: number }>;
 }
 
@@ -40,7 +49,7 @@ interface Drop {
   x: number;
   y: number;
   vy: number;
-  kind: 'multi' | 'fire' | 'wide' | 'laser' | 'life';
+  kind: 'multi' | 'fire' | 'wide' | 'laser' | 'net' | 'catch' | 'life';
 }
 
 interface LaserShot {
@@ -49,22 +58,19 @@ interface LaserShot {
   vy: number;
 }
 
-interface Spark {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  color: string;
-  size: number;
-}
-
 const W = 400;
 const H = 600;
 const COLS = 8;
-const COLORS = ['#38BDF8', '#A855F7', '#EC4899', '#FACC15', '#34D399', '#FB923C'];
 
-// 12 handgebaute Kristall-Formationen (8 Spalten × 6 Zeilen: '.' leer, '1' normal, '2' gepanzert, 'B' Bombe, 'G' Gold)
+const PALETTE: Array<{ main: string; dark: string }> = [
+  { main: '#38BDF8', dark: '#0369A1' },
+  { main: '#A855F7', dark: '#581C87' },
+  { main: '#EC4899', dark: '#9D174D' },
+  { main: '#FACC15', dark: '#A16207' },
+  { main: '#34D399', dark: '#065F46' },
+  { main: '#FB923C', dark: '#9A3412' },
+];
+
 const LEVEL_MAPS: string[][] = [
   ['11111111', '11G11G11', '111BB111', '11111111', '.111111.', '..1111..'],
   ['.11..11.', '11111111', '11G22G11', '.11BB11.', '..1111..', '...11...'],
@@ -89,7 +95,17 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
   const pausedRef = useRef(false);
   pausedRef.current = paused;
 
-  const [hud, setHud] = useState({ score: 0, level: 1, lives: 3, fireSec: 0, laserSec: 0, wideSec: 0 });
+  const [hud, setHud] = useState({
+    score: 0,
+    level: 1,
+    lives: 3,
+    combo: 0,
+    fireSec: 0,
+    laserSec: 0,
+    wideSec: 0,
+    netSec: 0,
+    catchSec: 0,
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -102,57 +118,106 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
     canvas.height = H * dpr;
 
     sfxStart();
+    const juice = new JuiceSystem();
+
+    const dust = Array.from({ length: 48 }, () => ({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      vy: 10 + Math.random() * 18,
+      r: 0.9 + Math.random() * 1.6,
+      alpha: 0.15 + Math.random() * 0.35,
+    }));
 
     const paddle = {
       x: W / 2,
-      y: H - 46,
-      baseW: 84,
-      w: 84,
-      h: 15,
+      y: H - 52,
+      baseW: 90,
+      w: 90,
+      h: 16,
+      recoil: 0,
       wideTimer: 0,
       fireTimer: 0,
       laserTimer: 0,
+      netTimer: 0,
+      catchTimer: 0,
       laserCd: 0,
+    };
+
+    // Moving deflector bumper on boss levels (4, 8, 12...)
+    const bumper = {
+      active: false,
+      x: W / 2,
+      y: 286,
+      w: 88,
+      h: 11,
+      vx: 105,
     };
 
     let bricks: Brick[] = [];
     let balls: Ball[] = [];
     const drops: Drop[] = [];
     const lasers: LaserShot[] = [];
-    const sparks: Spark[] = [];
 
     let score = 0;
     let level = 1;
     let lives = 3;
+    let combo = 0;
     let bricksBroken = 0;
+    let wallFlashL = 0;
+    let wallFlashR = 0;
+    let wallFlashT = 0;
     let gameOver = false;
     let hudTimer = 0;
 
-    const spawnBall = (x = paddle.x, y = paddle.y - 16, angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.45) => {
-      const speed = Math.min(470, 355 + level * 11);
+    const launchAngle = () => -Math.PI / 2 + (Math.random() - 0.5) * 0.42;
+
+    const spawnBall = (
+      x = paddle.x,
+      y = paddle.y - 18,
+      angle = launchAngle(),
+      stuck = false
+    ) => {
+      const speed = Math.min(485, 365 + level * 11);
       balls.push({
         x,
         y,
         vx: Math.cos(angle) * speed,
         vy: Math.sin(angle) * speed,
-        r: 7.5,
+        r: 8,
+        stuckToPaddle: stuck,
+        stuckOffset: 0,
+        stuckTimer: stuck ? 2.2 : 0,
         trail: [],
       });
     };
 
-    const loadLevel = (lvl: number) => {
+    const releaseStuckBalls = () => {
+      for (const b of balls) {
+        if (!b.stuckToPaddle) continue;
+        b.stuckToPaddle = false;
+        const speed = Math.min(485, 365 + level * 11);
+        const hitPos = Math.max(-0.85, Math.min(0.85, b.stuckOffset / (paddle.w / 2)));
+        const ang = -Math.PI / 2 + hitPos * 0.85 + (Math.random() - 0.5) * 0.08;
+        b.vx = Math.cos(ang) * speed;
+        b.vy = Math.sin(ang) * speed;
+        sfxBounce(1.18);
+      }
+    };
+
+    const loadLevel = (lvl: number, announce = false) => {
       bricks = [];
       const map = LEVEL_MAPS[(lvl - 1) % LEVEL_MAPS.length];
       const padX = 12;
       const gap = 5;
       const bw = (W - padX * 2 - gap * (COLS - 1)) / COLS;
-      const bh = 24;
+      const bh = 25;
       map.forEach((rowStr, rIdx) => {
         for (let c = 0; c < COLS; c += 1) {
           const ch = rowStr[c] || '.';
           if (ch === '.') continue;
           const kind: Brick['kind'] = ch === '2' ? 'armor' : ch === 'B' ? 'bomb' : ch === 'G' ? 'gold' : 'normal';
           const hp = kind === 'armor' ? (lvl >= 6 ? 3 : 2) : 1;
+          const pal = PALETTE[(rIdx + c + lvl) % PALETTE.length];
           bricks.push({
             col: c,
             row: rIdx,
@@ -170,19 +235,36 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
                   ? '#FACC15'
                   : kind === 'armor'
                     ? '#94A3B8'
-                    : COLORS[(rIdx + c + lvl) % COLORS.length],
+                    : pal.main,
+            darkColor:
+              kind === 'bomb'
+                ? '#881337'
+                : kind === 'gold'
+                  ? '#92400E'
+                  : kind === 'armor'
+                    ? '#334155'
+                    : pal.dark,
+            hitFlash: 0,
+            spawnDelay: rIdx * 0.055 + c * 0.015,
+            spawnAnim: 0,
           });
         }
       });
+      bumper.active = lvl % 4 === 0;
+      bumper.x = W / 2;
       balls = [];
-      spawnBall();
-    };
-
-    const addSparks = (x: number, y: number, color: string, count = 10) => {
-      for (let i = 0; i < count; i += 1) {
-        const a = Math.random() * Math.PI * 2;
-        const sp = 60 + Math.random() * 170;
-        sparks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.4, color, size: 2.5 + Math.random() * 3 });
+      combo = 0;
+      spawnBall(paddle.x, paddle.y - 18, launchAngle(), true);
+      if (announce) {
+        juice.addPopup(
+          W / 2,
+          H * 0.48,
+          bumper.active ? `⚡ BOSS-LEVEL ${lvl}!` : `✨ LEVEL ${lvl}!`,
+          '#FEF08A',
+          20,
+          1.3
+        );
+        juice.addWave(W / 2, H * 0.44, 145, '#EC4899', 0.55, 5);
       }
     };
 
@@ -191,28 +273,52 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
       if (!b) return;
       bricks.splice(idx, 1);
       bricksBroken += 1;
-      score += b.kind === 'gold' ? 90 : b.kind === 'bomb' ? 75 : b.kind === 'armor' ? 60 : 30;
-      addSparks(b.x + b.w / 2, b.y + b.h / 2, b.color, b.kind === 'bomb' ? 20 : 10);
+      combo += 1;
+      const mult = Math.min(4, 1 + Math.floor(combo / 4));
+      const basePts = b.kind === 'gold' ? 95 : b.kind === 'bomb' ? 80 : b.kind === 'armor' ? 65 : 30;
+      const pts = basePts * mult;
+      score += pts;
+
+      const cx = b.x + b.w / 2;
+      const cy = b.y + b.h / 2;
+
+      juice.burst(cx, cy, b.color, {
+        count: b.kind === 'bomb' ? 28 : 12,
+        speed: b.kind === 'bomb' ? 250 : 170,
+        shape: b.kind === 'gold' ? 'star' : 'shard',
+        gravity: 260,
+        secondaryColor: '#FFFFFF',
+      });
 
       if (b.kind === 'bomb' && !fromExplosion) {
-        sfxExplosion(false);
-        // 3×3 Kettenreaktion!
+        sfxExplosion(true);
+        juice.addHitStop(0.05);
+        juice.addShake(12);
+        juice.addFlash('#FB7185', 0.24);
+        juice.addWave(cx, cy, 115, '#F43F5E', 0.45, 5);
+        juice.addPopup(cx, cy, '💥 MEGA-BOMBE!', '#FEF08A', 15, 1.05);
         for (let k = bricks.length - 1; k >= 0; k -= 1) {
           const nb = bricks[k];
           if (Math.abs(nb.col - b.col) <= 1 && Math.abs(nb.row - b.row) <= 1) {
             destroyBrick(k, true);
           }
         }
+      } else if (b.kind === 'gold') {
+        juice.addWave(cx, cy, 50, '#FACC15', 0.3, 3);
+        juice.addPopup(cx, cy, `+${pts} ★`, '#FEF08A', 13);
+      } else if (combo > 0 && combo % 5 === 0) {
+        juice.addPopup(cx, cy, `COMBO ×${mult}! +${pts}`, '#7DD3FC', 14);
       }
 
-      if (b.kind === 'gold' || Math.random() < 0.16) {
-        const pool: Array<Drop['kind']> = ['multi', 'fire', 'wide', 'laser', 'life'];
-        const chosen = pool[Math.floor(Math.random() * (lives >= 4 ? 4 : 5))];
-        drops.push({ x: b.x + b.w / 2, y: b.y + b.h / 2, vy: 125, kind: chosen });
+      if (b.kind === 'gold' || Math.random() < 0.19) {
+        const pool: Array<Drop['kind']> = ['multi', 'fire', 'wide', 'laser', 'net', 'catch', 'life'];
+        const limit = lives >= 4 ? 6 : 7;
+        const chosen = pool[Math.floor(Math.random() * limit)];
+        drops.push({ x: cx, y: cy, vy: 128, kind: chosen });
       }
     };
 
-    loadLevel(level);
+    loadLevel(level, false);
 
     const keys = { left: false, right: false };
     let dragging = false;
@@ -221,7 +327,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
       const rect = canvas.getBoundingClientRect();
       if (!rect.width) return;
       const nx = ((clientX - rect.left) / rect.width) * W;
-      paddle.x = Math.max(paddle.w / 2 + 6, Math.min(W - paddle.w / 2 - 6, nx));
+      paddle.x = Math.max(paddle.w / 2 + 8, Math.min(W - paddle.w / 2 - 8, nx));
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -235,10 +341,15 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
     };
     const onPointerUp = () => {
       dragging = false;
+      releaseStuckBalls();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+      if (e.key === ' ' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        releaseStuckBalls();
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
@@ -257,318 +368,593 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
 
     const frame = (ts: number) => {
       rafId = requestAnimationFrame(frame);
-      const dt = Math.min(0.035, Math.max(0.001, (ts - lastTs) / 1000));
+      const rawDt = Math.min(0.035, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       if (pausedRef.current || gameOver) return;
 
-      if (paddle.wideTimer > 0) paddle.wideTimer = Math.max(0, paddle.wideTimer - dt);
-      if (paddle.fireTimer > 0) paddle.fireTimer = Math.max(0, paddle.fireTimer - dt);
-      if (paddle.laserTimer > 0) paddle.laserTimer = Math.max(0, paddle.laserTimer - dt);
+      const frozen = juice.consumeHitStop(rawDt);
+      const dt = frozen ? 0 : rawDt;
 
-      const targetW = paddle.wideTimer > 0 ? 126 : paddle.baseW;
-      paddle.w += (targetW - paddle.w) * Math.min(1, dt * 10);
+      if (!frozen) {
+        if (paddle.wideTimer > 0) paddle.wideTimer = Math.max(0, paddle.wideTimer - dt);
+        if (paddle.fireTimer > 0) paddle.fireTimer = Math.max(0, paddle.fireTimer - dt);
+        if (paddle.laserTimer > 0) paddle.laserTimer = Math.max(0, paddle.laserTimer - dt);
+        if (paddle.netTimer > 0) paddle.netTimer = Math.max(0, paddle.netTimer - dt);
+        if (paddle.catchTimer > 0) paddle.catchTimer = Math.max(0, paddle.catchTimer - dt);
+        if (paddle.recoil > 0) paddle.recoil = Math.max(0, paddle.recoil - dt * 7);
+        if (wallFlashL > 0) wallFlashL = Math.max(0, wallFlashL - dt * 4);
+        if (wallFlashR > 0) wallFlashR = Math.max(0, wallFlashR - dt * 4);
+        if (wallFlashT > 0) wallFlashT = Math.max(0, wallFlashT - dt * 4);
 
-      if (keys.left) paddle.x -= 420 * dt;
-      if (keys.right) paddle.x += 420 * dt;
-      paddle.x = Math.max(paddle.w / 2 + 6, Math.min(W - paddle.w / 2 - 6, paddle.x));
+        const targetW = paddle.wideTimer > 0 ? 136 : paddle.baseW;
+        paddle.w += (targetW - paddle.w) * Math.min(1, dt * 11);
 
-      // Laser Paddle auto-fire
-      if (paddle.laserTimer > 0) {
-        paddle.laserCd -= dt;
-        if (paddle.laserCd <= 0) {
-          paddle.laserCd = 0.28;
-          sfxLaser();
-          lasers.push({ x: paddle.x - paddle.w / 2 + 8, y: paddle.y - 10, vy: -520 });
-          lasers.push({ x: paddle.x + paddle.w / 2 - 8, y: paddle.y - 10, vy: -520 });
-        }
-      }
+        if (keys.left) paddle.x -= 435 * dt;
+        if (keys.right) paddle.x += 435 * dt;
+        paddle.x = Math.max(paddle.w / 2 + 8, Math.min(W - paddle.w / 2 - 8, paddle.x));
 
-      // Lasers vs Bricks
-      for (let i = lasers.length - 1; i >= 0; i -= 1) {
-        const l = lasers[i];
-        l.y += l.vy * dt;
-        if (l.y < -10) {
-          lasers.splice(i, 1);
-          continue;
-        }
-        for (let j = bricks.length - 1; j >= 0; j -= 1) {
-          const b = bricks[j];
-          if (l.x >= b.x && l.x <= b.x + b.w && l.y >= b.y && l.y <= b.y + b.h) {
-            lasers.splice(i, 1);
-            b.hp -= 1;
-            if (b.hp <= 0) destroyBrick(j);
-            else addSparks(l.x, l.y, '#FFFFFF', 4);
-            break;
+        // Patrolling bumper on boss levels
+        if (bumper.active) {
+          bumper.x += bumper.vx * dt;
+          if (bumper.x - bumper.w / 2 < 16 || bumper.x + bumper.w / 2 > W - 16) {
+            bumper.vx *= -1;
           }
         }
-      }
 
-      // Balls physics
-      for (let bi = balls.length - 1; bi >= 0; bi -= 1) {
-        const ball = balls[bi];
-        ball.trail.push({ x: ball.x, y: ball.y });
-        if (ball.trail.length > 8) ball.trail.shift();
-
-        ball.x += ball.vx * dt;
-        ball.y += ball.vy * dt;
-
-        // Walls
-        if (ball.x - ball.r < 4) {
-          ball.x = 4 + ball.r;
-          ball.vx = Math.abs(ball.vx);
-          sfxBounce(0.9);
-        } else if (ball.x + ball.r > W - 4) {
-          ball.x = W - 4 - ball.r;
-          ball.vx = -Math.abs(ball.vx);
-          sfxBounce(0.9);
+        for (const d of dust) {
+          d.y += d.vy * dt;
+          if (d.y > H + 6) {
+            d.y = -6;
+            d.x = Math.random() * W;
+          }
         }
-        if (ball.y - ball.r < 4) {
-          ball.y = 4 + ball.r;
-          ball.vy = Math.abs(ball.vy);
-          sfxBounce(1.05);
+        for (const b of bricks) {
+          if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt);
+          if (b.spawnDelay > 0) {
+            b.spawnDelay = Math.max(0, b.spawnDelay - dt);
+          } else if (b.spawnAnim < 1) {
+            b.spawnAnim = Math.min(1, b.spawnAnim + dt * 5.2);
+          }
         }
 
-        // Paddle bounce
-        if (
-          ball.vy > 0 &&
-          ball.y + ball.r >= paddle.y - paddle.h / 2 &&
-          ball.y - ball.r <= paddle.y + paddle.h / 2 &&
-          ball.x >= paddle.x - paddle.w / 2 - 4 &&
-          ball.x <= paddle.x + paddle.w / 2 + 4
-        ) {
-          const hitPos = Math.max(-1, Math.min(1, (ball.x - paddle.x) / (paddle.w / 2)));
-          const angle = -Math.PI / 2 + hitPos * 1.08;
-          const speed = Math.min(510, Math.hypot(ball.vx, ball.vy) * 1.012);
-          ball.vx = Math.cos(angle) * speed;
-          ball.vy = Math.sin(angle) * speed;
-          ball.y = paddle.y - paddle.h / 2 - ball.r - 1;
-          sfxBounce(1.2);
-          addSparks(ball.x, paddle.y - paddle.h / 2, '#38BDF8', 6);
+        // Laser Paddle auto-fire
+        if (paddle.laserTimer > 0) {
+          paddle.laserCd -= dt;
+          if (paddle.laserCd <= 0) {
+            paddle.laserCd = 0.25;
+            sfxLaser();
+            lasers.push({ x: paddle.x - paddle.w / 2 + 10, y: paddle.y - 12, vy: -550 });
+            lasers.push({ x: paddle.x + paddle.w / 2 - 10, y: paddle.y - 12, vy: -550 });
+          }
         }
 
-        // Brick collision
-        for (let j = bricks.length - 1; j >= 0; j -= 1) {
-          const b = bricks[j];
-          const closestX = Math.max(b.x, Math.min(ball.x, b.x + b.w));
-          const closestY = Math.max(b.y, Math.min(ball.y, b.y + b.h));
-          const dx = ball.x - closestX;
-          const dy = ball.y - closestY;
-          if (dx * dx + dy * dy <= ball.r * ball.r) {
-            const isFire = paddle.fireTimer > 0;
-            if (!isFire) {
-              if (Math.abs(dx) > Math.abs(dy)) ball.vx = -ball.vx;
-              else ball.vy = -ball.vy;
+        // Lasers vs Bricks
+        for (let i = lasers.length - 1; i >= 0; i -= 1) {
+          const l = lasers[i];
+          l.y += l.vy * dt;
+          if (l.y < -12) {
+            lasers.splice(i, 1);
+            continue;
+          }
+          for (let j = bricks.length - 1; j >= 0; j -= 1) {
+            const b = bricks[j];
+            if (l.x >= b.x && l.x <= b.x + b.w && l.y >= b.y && l.y <= b.y + b.h) {
+              lasers.splice(i, 1);
+              b.hp -= 1;
+              b.hitFlash = 0.12;
+              if (b.hp <= 0) destroyBrick(j);
+              else juice.burst(l.x, l.y, '#FFFFFF', { count: 5, speed: 95, size: 2.2 });
+              break;
             }
-            b.hp -= isFire ? 9 : 1;
-            if (b.hp <= 0) {
-              destroyBrick(j);
+          }
+        }
+
+        // Balls physics
+        for (let bi = balls.length - 1; bi >= 0; bi -= 1) {
+          const ball = balls[bi];
+          if (ball.stuckToPaddle) {
+            ball.x = Math.max(14, Math.min(W - 14, paddle.x + ball.stuckOffset));
+            ball.y = paddle.y - paddle.h / 2 - ball.r - 2;
+            ball.stuckTimer -= dt;
+            if (ball.stuckTimer <= 0) releaseStuckBalls();
+            continue;
+          }
+
+          ball.trail.push({ x: ball.x, y: ball.y });
+          if (ball.trail.length > 12) ball.trail.shift();
+
+          ball.x += ball.vx * dt;
+          ball.y += ball.vy * dt;
+
+          if (ball.x - ball.r < 6) {
+            ball.x = 6 + ball.r;
+            ball.vx = Math.abs(ball.vx);
+            wallFlashL = 1;
+            sfxBounce(0.9);
+            juice.burst(6, ball.y, '#38BDF8', { count: 5, speed: 90, size: 2.2 });
+          } else if (ball.x + ball.r > W - 6) {
+            ball.x = W - 6 - ball.r;
+            ball.vx = -Math.abs(ball.vx);
+            wallFlashR = 1;
+            sfxBounce(0.9);
+            juice.burst(W - 6, ball.y, '#EC4899', { count: 5, speed: 90, size: 2.2 });
+          }
+          if (ball.y - ball.r < 6) {
+            ball.y = 6 + ball.r;
+            ball.vy = Math.abs(ball.vy);
+            wallFlashT = 1;
+            sfxBounce(1.05);
+            juice.burst(ball.x, 6, '#A855F7', { count: 5, speed: 90, size: 2.2 });
+          }
+
+          // Neon Safety Net bounce at bottom!
+          if (paddle.netTimer > 0 && ball.vy > 0 && ball.y + ball.r >= H - 14) {
+            ball.y = H - 14 - ball.r;
+            ball.vy = -Math.abs(ball.vy);
+            sfxBounce(1.3);
+            juice.addWave(ball.x, H - 14, 42, '#38BDF8', 0.28, 3);
+            juice.burst(ball.x, H - 14, '#7DD3FC', { count: 9, speed: 120, size: 2.5 });
+          }
+
+          // Boss-level patrolling deflector bumper
+          if (
+            bumper.active &&
+            ball.x + ball.r >= bumper.x - bumper.w / 2 &&
+            ball.x - ball.r <= bumper.x + bumper.w / 2 &&
+            ball.y + ball.r >= bumper.y - bumper.h / 2 &&
+            ball.y - ball.r <= bumper.y + bumper.h / 2
+          ) {
+            ball.vy = ball.y < bumper.y ? -Math.abs(ball.vy) : Math.abs(ball.vy);
+            sfxBounce(0.75);
+            juice.burst(ball.x, bumper.y, '#FACC15', { count: 6, speed: 110, size: 2.4 });
+          }
+
+          // Paddle bounce / Magnet catch
+          if (
+            ball.vy > 0 &&
+            ball.y + ball.r >= paddle.y - paddle.h / 2 &&
+            ball.y - ball.r <= paddle.y + paddle.h / 2 &&
+            ball.x >= paddle.x - paddle.w / 2 - 5 &&
+            ball.x <= paddle.x + paddle.w / 2 + 5
+          ) {
+            paddle.recoil = 1;
+            combo = 0;
+            if (paddle.catchTimer > 0 && balls.length === 1) {
+              ball.stuckToPaddle = true;
+              ball.stuckOffset = Math.max(-paddle.w * 0.4, Math.min(paddle.w * 0.4, ball.x - paddle.x));
+              ball.stuckTimer = 2.6;
               sfxBounce(1.35);
             } else {
-              sfxBounce(0.8);
-              addSparks(closestX, closestY, '#FFFFFF', 5);
+              const hitPos = Math.max(-1, Math.min(1, (ball.x - paddle.x) / (paddle.w / 2)));
+              const angle = -Math.PI / 2 + hitPos * 1.08;
+              const speed = Math.min(530, Math.hypot(ball.vx, ball.vy) * 1.012);
+              ball.vx = Math.cos(angle) * speed;
+              ball.vy = Math.sin(angle) * speed;
+              ball.y = paddle.y - paddle.h / 2 - ball.r - 1;
+              sfxBounce(1.2);
+              juice.burst(ball.x, paddle.y - paddle.h / 2, '#38BDF8', { count: 8, speed: 120, size: 2.5 });
             }
-            if (!isFire) break;
+          }
+
+          // Brick collision
+          for (let j = bricks.length - 1; j >= 0; j -= 1) {
+            const b = bricks[j];
+            const closestX = Math.max(b.x, Math.min(ball.x, b.x + b.w));
+            const closestY = Math.max(b.y, Math.min(ball.y, b.y + b.h));
+            const dx = ball.x - closestX;
+            const dy = ball.y - closestY;
+            if (dx * dx + dy * dy <= ball.r * ball.r) {
+              const isFire = paddle.fireTimer > 0;
+              if (!isFire) {
+                if (Math.abs(dx) > Math.abs(dy)) ball.vx = -ball.vx;
+                else ball.vy = -ball.vy;
+              }
+              b.hp -= isFire ? 9 : 1;
+              b.hitFlash = 0.14;
+              if (b.hp <= 0) {
+                destroyBrick(j);
+                sfxBounce(Math.min(1.85, 1.2 + combo * 0.05));
+              } else {
+                sfxBounce(0.78);
+                juice.addShake(2.5);
+                juice.burst(closestX, closestY, '#E2E8F0', { count: 7, speed: 120, shape: 'shard' });
+              }
+              if (!isFire) break;
+            }
+          }
+
+          if (ball.y > H + 24) {
+            balls.splice(bi, 1);
           }
         }
 
-        // Ball lost at bottom
-        if (ball.y > H + 20) {
-          balls.splice(bi, 1);
+        if (balls.length === 0) {
+          lives -= 1;
+          combo = 0;
+          sfxHit();
+          juice.addShake(11);
+          juice.addFlash('#FB7185', 0.3);
+          if (lives <= 0) {
+            gameOver = true;
+            sfxGameOver();
+            finishRef.current(score, `Level ${level} · ${bricksBroken} Kristalle zerstört`);
+            return;
+          }
+          spawnBall(paddle.x, paddle.y - 18, launchAngle(), true);
         }
-      }
 
-      if (balls.length === 0) {
-        lives -= 1;
-        sfxHit();
-        if (lives <= 0) {
-          gameOver = true;
-          sfxGameOver();
-          finishRef.current(score, `Level ${level} · ${bricksBroken} Kristalle zerstört`);
-          return;
+        if (bricks.length === 0) {
+          const lvlBonus = 300 + level * 60;
+          score += lvlBonus;
+          level += 1;
+          sfxLevelUp();
+          loadLevel(level, true);
         }
-        spawnBall();
-      }
 
-      // Level cleared!
-      if (bricks.length === 0) {
-        score += 300 + level * 50;
-        level += 1;
-        sfxPowerup();
-        loadLevel(level);
-      }
-
-      // Power-up drops
-      for (let i = drops.length - 1; i >= 0; i -= 1) {
-        const d = drops[i];
-        d.y += d.vy * dt;
-        if (d.y > H + 20) {
-          drops.splice(i, 1);
-          continue;
-        }
-        if (Math.abs(d.x - paddle.x) < paddle.w / 2 + 14 && Math.abs(d.y - paddle.y) < 20) {
-          drops.splice(i, 1);
-          sfxPowerup();
-          if (d.kind === 'multi') {
-            const refBall = balls[0];
-            if (refBall && balls.length < 6) {
-              spawnBall(refBall.x, refBall.y, -Math.PI / 2 - 0.45);
-              spawnBall(refBall.x, refBall.y, -Math.PI / 2 + 0.45);
+        // Power-up drops
+        for (let i = drops.length - 1; i >= 0; i -= 1) {
+          const d = drops[i];
+          d.y += d.vy * dt;
+          if (d.y > H + 24) {
+            drops.splice(i, 1);
+            continue;
+          }
+          if (Math.abs(d.x - paddle.x) < paddle.w / 2 + 15 && Math.abs(d.y - paddle.y) < 22) {
+            drops.splice(i, 1);
+            sfxPowerup();
+            juice.addWave(paddle.x, paddle.y, 64, '#FACC15', 0.34, 3);
+            if (d.kind === 'multi') {
+              const refBall = balls.find(b => !b.stuckToPaddle) || balls[0];
+              if (refBall && balls.length < 6) {
+                refBall.stuckToPaddle = false;
+                spawnBall(refBall.x, refBall.y, -Math.PI / 2 - 0.45, false);
+                spawnBall(refBall.x, refBall.y, -Math.PI / 2 + 0.45, false);
+              }
+              juice.addPopup(paddle.x, paddle.y - 24, '🔮 MULTIBALL!', '#C084FC', 15);
+            } else if (d.kind === 'fire') {
+              paddle.fireTimer = 7.5;
+              juice.addPopup(paddle.x, paddle.y - 24, '🔥 FEUERBALL!', '#FB923C', 15);
+            } else if (d.kind === 'wide') {
+              paddle.wideTimer = 12;
+              juice.addPopup(paddle.x, paddle.y - 24, '↔️ RIESEN-PADDLE!', '#38BDF8', 15);
+            } else if (d.kind === 'laser') {
+              paddle.laserTimer = 9;
+              juice.addPopup(paddle.x, paddle.y - 24, '⚡ DOPPEL-LASER!', '#FEF08A', 15);
+            } else if (d.kind === 'net') {
+              paddle.netTimer = 10;
+              juice.addPopup(paddle.x, paddle.y - 24, '🛡️ SCHUTZNETZ!', '#38BDF8', 15);
+            } else if (d.kind === 'catch') {
+              paddle.catchTimer = 11;
+              juice.addPopup(paddle.x, paddle.y - 24, '🧲 MAGNET-FANG!', '#EC4899', 15);
+            } else if (d.kind === 'life') {
+              lives = Math.min(5, lives + 1);
+              juice.addPopup(paddle.x, paddle.y - 24, '❤️ +1 LEBEN!', '#FDA4AF', 15);
             }
-          } else if (d.kind === 'fire') {
-            paddle.fireTimer = 7;
-          } else if (d.kind === 'wide') {
-            paddle.wideTimer = 12;
-          } else if (d.kind === 'laser') {
-            paddle.laserTimer = 9;
-          } else if (d.kind === 'life') {
-            lives = Math.min(5, lives + 1);
           }
         }
-      }
 
-      for (let i = sparks.length - 1; i >= 0; i -= 1) {
-        const s = sparks[i];
-        s.x += s.vx * dt;
-        s.y += s.vy * dt;
-        s.life -= dt;
-        if (s.life <= 0) sparks.splice(i, 1);
-      }
+        juice.update(dt);
 
-      hudTimer += dt;
-      if (hudTimer >= 0.1) {
-        hudTimer = 0;
-        setHud({
-          score,
-          level,
-          lives,
-          fireSec: Math.ceil(paddle.fireTimer),
-          laserSec: Math.ceil(paddle.laserTimer),
-          wideSec: Math.ceil(paddle.wideTimer),
-        });
+        hudTimer += dt;
+        if (hudTimer >= 0.09) {
+          hudTimer = 0;
+          setHud({
+            score,
+            level,
+            lives,
+            combo,
+            fireSec: Math.ceil(paddle.fireTimer),
+            laserSec: Math.ceil(paddle.laserTimer),
+            wideSec: Math.ceil(paddle.wideTimer),
+            netSec: Math.ceil(paddle.netTimer),
+            catchSec: Math.ceil(paddle.catchTimer),
+          });
+        }
       }
 
       // ==================== RENDER ====================
       ctx.save();
       ctx.scale(dpr, dpr);
+      if (juice.shake > 0) {
+        ctx.translate((Math.random() - 0.5) * juice.shake, (Math.random() - 0.5) * juice.shake);
+      }
 
       const bg = ctx.createLinearGradient(0, 0, 0, H);
-      bg.addColorStop(0, '#120C2E');
-      bg.addColorStop(1, '#261347');
+      bg.addColorStop(0, '#09061E');
+      bg.addColorStop(0.5, '#190C38');
+      bg.addColorStop(1, '#2B0D47');
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
-      // Bricks
-      for (const b of bricks) {
+      const glow1 = ctx.createRadialGradient(60, 120, 10, 60, 120, 180);
+      glow1.addColorStop(0, 'rgba(56, 189, 248, 0.15)');
+      glow1.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow1;
+      ctx.fillRect(0, 0, W, H);
+
+      const glow2 = ctx.createRadialGradient(W - 50, H - 140, 10, W - 50, H - 140, 200);
+      glow2.addColorStop(0, 'rgba(236, 72, 153, 0.17)');
+      glow2.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow2;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.strokeStyle = 'rgba(167, 139, 250, 0.07)';
+      ctx.lineWidth = 1;
+      for (let x = 25; x < W; x += 25) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+      for (let y = 25; y < H; y += 25) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
+      }
+
+      for (const d of dust) {
+        ctx.fillStyle = `rgba(224, 231, 255, ${d.alpha})`;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = `rgba(56, 189, 248, ${0.25 + wallFlashL * 0.75})`;
+      ctx.fillRect(0, 0, 4, H);
+      ctx.fillStyle = `rgba(236, 72, 153, ${0.25 + wallFlashR * 0.75})`;
+      ctx.fillRect(W - 4, 0, 4, H);
+      ctx.fillStyle = `rgba(168, 85, 247, ${0.25 + wallFlashT * 0.75})`;
+      ctx.fillRect(0, 0, W, 4);
+
+      // Neon Energy Safety Net at Bottom!
+      if (paddle.netTimer > 0) {
+        const pulse = 0.65 + 0.35 * Math.sin(ts / 110);
         ctx.save();
-        ctx.fillStyle = b.color;
-        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.strokeStyle = `rgba(56, 189, 248, ${pulse})`;
+        ctx.shadowColor = '#38BDF8';
+        ctx.shadowBlur = 14;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(8, H - 14);
+        ctx.lineTo(W - 8, H - 14);
+        ctx.stroke();
+        ctx.strokeStyle = '#FFFFFF';
         ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Boss-Level Patrolling Deflector Bumper
+      if (bumper.active) {
+        ctx.save();
+        const bgGrad = ctx.createLinearGradient(bumper.x - bumper.w / 2, bumper.y, bumper.x + bumper.w / 2, bumper.y);
+        bgGrad.addColorStop(0, '#F59E0B');
+        bgGrad.addColorStop(0.5, '#FEF08A');
+        bgGrad.addColorStop(1, '#F59E0B');
+        ctx.fillStyle = bgGrad;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.6;
+        ctx.shadowColor = '#FACC15';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.roundRect(bumper.x - bumper.w / 2, bumper.y - bumper.h / 2, bumper.w, bumper.h, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Faceted 3D Crystal Bricks with Spawn Pop-In & Specular Sweep
+      const shimmerSweep = ((ts / 1200) % 2.4) - 0.5;
+      for (const b of bricks) {
+        if (b.spawnAnim <= 0.01) continue;
+        const sc = 0.3 + 0.7 * (1 - Math.pow(1 - b.spawnAnim, 3));
+        const cx = b.x + b.w / 2;
+        const cy = b.y + b.h / 2;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.scale(sc, sc);
+        ctx.translate(-cx, -cy);
+
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+        ctx.beginPath();
+        ctx.roundRect(b.x + 2, b.y + 4, b.w, b.h, 6);
+        ctx.fill();
+
+        const grad = ctx.createLinearGradient(b.x, b.y, b.x, b.y + b.h);
+        grad.addColorStop(0, b.hitFlash > 0 ? '#FFFFFF' : b.color);
+        grad.addColorStop(1, b.darkColor);
+        ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.roundRect(b.x, b.y, b.w, b.h, 6);
         ctx.fill();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.beginPath();
+        ctx.roundRect(b.x + 3, b.y + 2.5, b.w - 6, 6, 3);
+        ctx.fill();
+
+        // Diagonal crystal facet glint
+        ctx.fillStyle = b.kind === 'gold' && Math.abs(shimmerSweep - b.col / COLS) < 0.25 ? 'rgba(255,255,255,0.45)' : 'rgba(255, 255, 255, 0.12)';
+        ctx.beginPath();
+        ctx.moveTo(b.x + 4, b.y + b.h - 3);
+        ctx.lineTo(b.x + b.w * 0.42, b.y + 3);
+        ctx.lineTo(b.x + b.w * 0.58, b.y + 3);
+        ctx.lineTo(b.x + b.w * 0.2, b.y + b.h - 3);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = b.kind === 'gold' ? '#FEF9C3' : 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(b.x, b.y, b.w, b.h, 6);
         ctx.stroke();
 
-        // Top gloss highlight
-        ctx.fillStyle = 'rgba(255,255,255,0.24)';
-        ctx.fillRect(b.x + 3, b.y + 3, b.w - 6, 6);
-
         if (b.kind === 'bomb') {
-          ctx.font = '13px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('💥', b.x + b.w / 2, b.y + b.h / 2 + 1);
-        } else if (b.kind === 'gold') {
-          ctx.font = '13px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('★', b.x + b.w / 2, b.y + b.h / 2 + 1);
-        } else if (b.kind === 'armor' && b.hp < b.maxHp) {
-          ctx.strokeStyle = '#0F172A';
-          ctx.lineWidth = 2;
+          const pulse = 0.65 + 0.35 * Math.sin(ts / 120 + b.col);
+          ctx.fillStyle = `rgba(254, 240, 138, ${pulse})`;
+          ctx.shadowColor = '#F43F5E';
+          ctx.shadowBlur = 10;
           ctx.beginPath();
-          ctx.moveTo(b.x + 8, b.y + 4);
-          ctx.lineTo(b.x + b.w * 0.5, b.y + b.h * 0.55);
-          ctx.lineTo(b.x + b.w - 8, b.y + b.h - 4);
-          ctx.stroke();
+          ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#881337';
+          ctx.beginPath();
+          ctx.arc(cx, cy, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (b.kind === 'gold') {
+          ctx.translate(cx, cy);
+          drawGlossyStar(ctx, 7.5, '#FEF08A', '#FFFFFF');
+        } else if (b.kind === 'armor') {
+          ctx.fillStyle = '#E2E8F0';
+          for (const [rx, ry] of [
+            [b.x + 5, b.y + 5],
+            [b.x + b.w - 5, b.y + 5],
+            [b.x + 5, b.y + b.h - 5],
+            [b.x + b.w - 5, b.y + b.h - 5],
+          ]) {
+            ctx.beginPath();
+            ctx.arc(rx, ry, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (b.hp < b.maxHp) {
+            ctx.strokeStyle = '#FACC15';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(b.x + 9, b.y + 3);
+            ctx.lineTo(cx, cy + 2);
+            ctx.lineTo(b.x + b.w - 9, b.y + b.h - 3);
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
 
-      // Drops
+      // Power-Up Orbs
       for (const d of drops) {
         const meta =
           d.kind === 'multi'
-            ? { icon: '🔮', color: '#A855F7' }
+            ? { label: '3×', color: '#A855F7' }
             : d.kind === 'fire'
-              ? { icon: '🔥', color: '#F97316' }
+              ? { label: '🔥', color: '#F97316' }
               : d.kind === 'wide'
-                ? { icon: '↔️', color: '#38BDF8' }
+                ? { label: '↔', color: '#38BDF8' }
                 : d.kind === 'laser'
-                  ? { icon: '⚡', color: '#FACC15' }
-                  : { icon: '❤️', color: '#FB7185' };
-        ctx.fillStyle = `${meta.color}44`;
-        ctx.strokeStyle = meta.color;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, 13, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = '13px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(meta.icon, d.x, d.y + 1);
+                  ? { label: '⚡', color: '#FACC15' }
+                  : d.kind === 'net'
+                    ? { label: '🛡️', color: '#38BDF8' }
+                    : d.kind === 'catch'
+                      ? { label: '🧲', color: '#EC4899' }
+                      : { label: '+♥', color: '#FB7185' };
+        drawPowerOrb(ctx, d.x, d.y, 13.5, meta.color, meta.label, ts);
       }
 
       // Lasers
-      ctx.fillStyle = '#FDE047';
       for (const l of lasers) {
-        ctx.fillRect(l.x - 2, l.y - 10, 4, 14);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.shadowColor = '#FACC15';
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.roundRect(l.x - 2.5, l.y - 12, 5, 16, 2.5);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(l.x - 1, l.y - 10, 2, 12);
+        ctx.restore();
       }
 
-      // Paddle
-      const pGrad = ctx.createLinearGradient(paddle.x - paddle.w / 2, paddle.y, paddle.x + paddle.w / 2, paddle.y);
+      // Sci-Fi Hover Paddle
+      const py = paddle.y + Math.sin(paddle.recoil * Math.PI) * 4.5;
+      ctx.save();
+      const uGlow = ctx.createRadialGradient(paddle.x, py + 10, 4, paddle.x, py + 10, paddle.w * 0.65);
+      uGlow.addColorStop(
+        0,
+        paddle.catchTimer > 0
+          ? 'rgba(236, 72, 153, 0.58)'
+          : paddle.fireTimer > 0
+            ? 'rgba(249, 115, 22, 0.58)'
+            : 'rgba(56, 189, 248, 0.52)'
+      );
+      uGlow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = uGlow;
+      ctx.beginPath();
+      ctx.ellipse(paddle.x, py + 10, paddle.w * 0.65, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (paddle.laserTimer > 0) {
+        ctx.fillStyle = '#FACC15';
+        ctx.strokeStyle = '#FEF9C3';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(paddle.x - paddle.w / 2 + 6, py - paddle.h / 2 - 8, 8, 10, 3);
+        ctx.roundRect(paddle.x + paddle.w / 2 - 14, py - paddle.h / 2 - 8, 8, 10, 3);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      const pGrad = ctx.createLinearGradient(paddle.x - paddle.w / 2, py, paddle.x + paddle.w / 2, py);
       pGrad.addColorStop(0, '#38BDF8');
-      pGrad.addColorStop(0.5, '#818CF8');
+      pGrad.addColorStop(0.5, paddle.fireTimer > 0 ? '#FB923C' : paddle.catchTimer > 0 ? '#EC4899' : '#818CF8');
       pGrad.addColorStop(1, '#EC4899');
       ctx.fillStyle = pGrad;
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(paddle.x - paddle.w / 2, paddle.y - paddle.h / 2, paddle.w, paddle.h, 8);
+      ctx.roundRect(paddle.x - paddle.w / 2, py - paddle.h / 2, paddle.w, paddle.h, 8);
       ctx.fill();
       ctx.stroke();
 
-      // Balls + Comet Trail
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath();
+      ctx.roundRect(paddle.x - paddle.w / 2 + 8, py - paddle.h / 2 + 2.5, paddle.w - 16, 4, 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Comet Balls + Aiming Guide
       for (const ball of balls) {
-        const fire = paddle.fireTimer > 0;
+        const fire = paddle.fireTimer > 0 || combo >= 12;
+        if (ball.stuckToPaddle) {
+          const hitPos = Math.max(-0.85, Math.min(0.85, ball.stuckOffset / (paddle.w / 2)));
+          const ang = -Math.PI / 2 + hitPos * 0.85;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.65)';
+          ctx.setLineDash([5, 5]);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(ball.x, ball.y - 8);
+          ctx.lineTo(ball.x + Math.cos(ang) * 84, ball.y + Math.sin(ang) * 84);
+          ctx.stroke();
+          ctx.restore();
+        }
         ball.trail.forEach((tr, idx) => {
-          ctx.globalAlpha = (idx + 1) / (ball.trail.length * 2.2);
+          const t = (idx + 1) / ball.trail.length;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = t * 0.55;
           ctx.fillStyle = fire ? '#FB923C' : '#38BDF8';
           ctx.beginPath();
-          ctx.arc(tr.x, tr.y, ball.r * ((idx + 1) / ball.trail.length), 0, Math.PI * 2);
+          ctx.arc(tr.x, tr.y, ball.r * t * 0.95, 0, Math.PI * 2);
           ctx.fill();
+          ctx.restore();
         });
-        ctx.globalAlpha = 1;
         ctx.save();
-        ctx.fillStyle = fire ? '#FEF08A' : '#FFFFFF';
+        const bGrad = ctx.createRadialGradient(ball.x - 2.5, ball.y - 2.5, 1, ball.x, ball.y, ball.r);
+        bGrad.addColorStop(0, '#FFFFFF');
+        bGrad.addColorStop(0.55, fire ? '#FEF08A' : '#BAE6FD');
+        bGrad.addColorStop(1, fire ? '#EA580C' : '#0284C7');
+        ctx.fillStyle = bGrad;
         ctx.shadowColor = fire ? '#F97316' : '#38BDF8';
-        ctx.shadowBlur = 14;
+        ctx.shadowBlur = 16;
         ctx.beginPath();
         ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
 
-      // Sparks
-      for (const s of sparks) {
-        ctx.globalAlpha = Math.max(0, s.life * 2.5);
-        ctx.fillStyle = s.color;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-
+      juice.renderWorld(ctx);
+      juice.renderScreenFlash(ctx, W, H);
       ctx.restore();
     };
 
@@ -586,7 +972,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
   }, []);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', alignItems: 'center', width: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', alignItems: 'center', width: '100%' }}>
       <div
         style={{
           width: '100%',
@@ -595,16 +981,19 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: '0.4rem',
-          padding: '0.55rem 0.8rem',
+          padding: '0.52rem 0.8rem',
           borderRadius: '16px',
-          background: 'rgba(15, 23, 42, 0.8)',
-          border: '1.5px solid rgba(236, 72, 153, 0.45)',
+          background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(49, 16, 82, 0.9))',
+          border: '1.5px solid rgba(236, 72, 153, 0.5)',
           color: '#FFFFFF',
           fontSize: '12.5px',
           fontWeight: 900,
         }}
       >
-        <span style={{ color: '#FEF08A', fontVariantNumeric: 'tabular-nums' }}>💎 {hud.score}</span>
+        <span style={{ color: '#FEF08A', fontVariantNumeric: 'tabular-nums' }}>
+          💎 {hud.score.toLocaleString('de-DE')}
+          {hud.combo >= 4 && <span style={{ marginLeft: 5, color: '#38BDF8' }}>🔥×{Math.min(4, 1 + Math.floor(hud.combo / 4))}</span>}
+        </span>
         <span style={{ color: '#F9A8D4' }}>Level {hud.level}</span>
         <span>{'❤️'.repeat(Math.max(0, hud.lives))}</span>
         <button
@@ -615,8 +1004,8 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
             width: '30px',
             height: '30px',
             borderRadius: '10px',
-            border: '1px solid rgba(255,255,255,0.2)',
-            background: 'rgba(255,255,255,0.1)',
+            border: '1px solid rgba(255,255,255,0.22)',
+            background: 'rgba(255,255,255,0.12)',
             color: '#FFFFFF',
             display: 'flex',
             alignItems: 'center',
@@ -628,11 +1017,13 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
         </button>
       </div>
 
-      {(hud.fireSec > 0 || hud.laserSec > 0 || hud.wideSec > 0) && (
+      {(hud.fireSec > 0 || hud.laserSec > 0 || hud.wideSec > 0 || hud.netSec > 0 || hud.catchSec > 0) && (
         <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-          {hud.fireSec > 0 && <span style={{ padding: '2px 8px', borderRadius: 99, background: 'rgba(249,115,22,0.25)', color: '#FED7AA', fontSize: '11px', fontWeight: 900 }}>🔥 Feuerball {hud.fireSec}s</span>}
-          {hud.laserSec > 0 && <span style={{ padding: '2px 8px', borderRadius: 99, background: 'rgba(250,204,21,0.25)', color: '#FEF08A', fontSize: '11px', fontWeight: 900 }}>⚡ Laser {hud.laserSec}s</span>}
-          {hud.wideSec > 0 && <span style={{ padding: '2px 8px', borderRadius: 99, background: 'rgba(56,189,248,0.25)', color: '#BAE6FD', fontSize: '11px', fontWeight: 900 }}>↔️ Riesen-Paddle {hud.wideSec}s</span>}
+          {hud.fireSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(249,115,22,0.26)', border: '1px solid rgba(249,115,22,0.5)', color: '#FED7AA', fontSize: '11px', fontWeight: 900 }}>🔥 Feuerball {hud.fireSec}s</span>}
+          {hud.laserSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(250,204,21,0.26)', border: '1px solid rgba(250,204,21,0.5)', color: '#FEF08A', fontSize: '11px', fontWeight: 900 }}>⚡ Laser {hud.laserSec}s</span>}
+          {hud.wideSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(56,189,248,0.26)', border: '1px solid rgba(56,189,248,0.5)', color: '#BAE6FD', fontSize: '11px', fontWeight: 900 }}>↔️ Riesen-Paddle {hud.wideSec}s</span>}
+          {hud.netSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(56,189,248,0.26)', border: '1px solid rgba(56,189,248,0.5)', color: '#7DD3FC', fontSize: '11px', fontWeight: 900 }}>🛡️ Netz {hud.netSec}s</span>}
+          {hud.catchSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(236,72,153,0.26)', border: '1px solid rgba(236,72,153,0.5)', color: '#F9A8D4', fontSize: '11px', fontWeight: 900 }}>🧲 Magnet {hud.catchSec}s</span>}
         </div>
       )}
 
@@ -643,8 +1034,8 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
             width: '100%',
             aspectRatio: `${W} / ${H}`,
             borderRadius: '22px',
-            border: '2px solid rgba(236, 72, 153, 0.5)',
-            boxShadow: '0 16px 36px rgba(15, 23, 42, 0.5)',
+            border: '2px solid rgba(236, 72, 153, 0.55)',
+            boxShadow: '0 18px 40px rgba(15, 23, 42, 0.55)',
             touchAction: 'none',
             userSelect: 'none',
             display: 'block',
@@ -656,7 +1047,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
               position: 'absolute',
               inset: 0,
               borderRadius: '22px',
-              background: 'rgba(9, 11, 36, 0.78)',
+              background: 'rgba(9, 11, 36, 0.82)',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',

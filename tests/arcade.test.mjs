@@ -82,6 +82,16 @@ test('spendDiamondsForArcadeRound deducts diamonds, logs history, and blocks dou
     /brauchst noch 3 Diamanten/
   );
 
+  // Adults ALWAYS play for free even with 0 diamonds when round cost > 0
+  const adultRes = spendDiamondsForArcadeRound({
+    state,
+    userId: 'Falko',
+    gameTitle: 'Thron-Verteidiger',
+    isAdult: true,
+  });
+  assert.equal(adultRes.spent, 0);
+  assert.equal(adultRes.state.profilesByUser.Falko, undefined);
+
   // Free play mode (arcadeRoundCost = 0) works even with 0 free diamonds
   const freeState = {
     ...state,

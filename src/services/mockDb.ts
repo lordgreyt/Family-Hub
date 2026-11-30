@@ -1889,12 +1889,16 @@ export const mockDb = {
     const raw = mockDb.getVocabularyRaw();
     return normalizeArcadeStore(raw[ARCADE_STORE_KEY] as Partial<ArcadeStoreState> | undefined);
   },
-  startArcadeRound: (userId: string, gameTitle: string): { spent: number } => {
+  startArcadeRound: (userId: string, gameTitle: string, isAdult = false): { spent: number } => {
+    if (isAdult) {
+      return { spent: 0 };
+    }
     const current = mockDb.getVocabGamification();
     const { state, spent } = spendDiamondsForArcadeRound({
       state: current,
       userId,
       gameTitle,
+      isAdult,
     });
     if (spent > 0) {
       mockDb.saveVocabGamification(state);
