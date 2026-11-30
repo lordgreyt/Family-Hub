@@ -104,6 +104,22 @@ export function sfxMeteorStrike() {
   playTone(90, 0.36, 'square', 0.14, 24, 0.19);
 }
 
+export function sfxIceNova() {
+  playTone(1480, 0.18, 'sine', 0.13, 660, 0);
+  playTone(1100, 0.28, 'triangle', 0.12, 1760, 0.06);
+  playTone(880, 0.35, 'sine', 0.1, 440, 0.14);
+}
+
+export function sfxHeal() {
+  playTone(523.25, 0.1, 'sine', 0.08, 659.25, 0);
+  playTone(659.25, 0.12, 'sine', 0.07, 783.99, 0.07);
+}
+
+export function sfxCannon() {
+  playTone(170, 0.18, 'sawtooth', 0.15, 45, 0);
+  playTone(110, 0.15, 'square', 0.1, 34, 0.02);
+}
+
 export function sfxPortal() {
   playTone(440, 0.12, 'sine', 0.13, 980, 0);
   playTone(660, 0.14, 'triangle', 0.11, 1320, 0.06);

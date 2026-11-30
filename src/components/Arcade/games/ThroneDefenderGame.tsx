@@ -1,12 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FastForward, Flame, Pause, Play, Trash2, TrendingUp } from 'lucide-react';
+import {
+  Crosshair,
+  Crown,
+  FastForward,
+  Flame,
+  Pause,
+  Play,
+  Snowflake,
+  Trash2,
+  TrendingUp,
+} from 'lucide-react';
 import {
   sfxBossWarn,
+  sfxCannon,
   sfxCoin,
   sfxExplosion,
   sfxFreeze,
   sfxGameOver,
+  sfxHeal,
   sfxHit,
+  sfxIceNova,
   sfxLaser,
   sfxLevelUp,
   sfxMeteorStrike,
@@ -21,19 +34,33 @@ import {
   isSpriteReady,
   preloadArcadeSprites,
 } from '../arcadeGfx';
+import {
+  DIFFICULTIES,
+  MAP_H,
+  MAP_W,
+  THRONE_MAPS,
+  buildSmoothPath,
+  getWaveSpec,
+  renderThroneMapOffscreen,
+  type CreepKind,
+  type ThroneDifficultyId,
+  type ThroneMapId,
+} from './throneMaps';
 
 interface ThroneDefenderGameProps {
   onFinish: (score: number, stats: string) => void;
 }
 
-type TowerType = 'arrow' | 'ice' | 'bolt';
+type TowerType = 'arrow' | 'ice' | 'bolt' | 'mortar';
+type TargetPriority = 'first' | 'strongest';
 
 interface Tower {
   spotIdx: number;
   x: number;
   y: number;
   type: TowerType;
-  level: number;
+  level: number; // 1..3
+  priority: TargetPriority;
   cooldown: number;
   fireAnim: number;
   totalSpent: number;
@@ -41,7 +68,7 @@ interface Tower {
 
 interface Creep {
   id: number;
-  kind: 'goblin' | 'orc' | 'shaman' | 'dragon';
+  kind: CreepKind;
   x: number;
   y: number;
   facing: number;
@@ -49,12 +76,17 @@ interface Creep {
   hp: number;
   maxHp: number;
   speed: number;
+  armor: number; // 0..1 physical reduction (Orcs!)
+  slowResist: number;
   slowTimer: number;
+  freezeTimer: number;
+  healCd: number;
   hitFlash: number;
   walkPhase: number;
   reward: number;
   damage: number;
   r: number;
+  enraged?: boolean;
 }
 
 interface Projectile {
@@ -63,9 +95,13 @@ interface Projectile {
   vx: number;
   vy: number;
   targetId: number;
+  targetX: number;
+  targetY: number;
   speed: number;
   damage: number;
-  kind: 'arrow' | 'ice';
+  kind: 'arrow' | 'ice' | 'mortar';
+  splashR: number;
+  freezeSec: number;
   color: string;
 }
 
@@ -84,10 +120,9 @@ interface FallingMeteor {
   damage: number;
 }
 
-const W = 400;
-const H = 520;
-const MAX_WAVES = 12;
-const METEOR_COOLDOWN = 16;
+const CAMPAIGN_WAVES = 12;
+const METEOR_COOLDOWN = 18;
+const ICE_NOVA_COOLDOWN = 22;
 
 const SPRITE_PATHS = [
   '/vocab-game/word-throne.png',
@@ -98,52 +133,7 @@ const SPRITE_PATHS = [
   '/vocab-game/sprite-tower-arrow.png',
   '/vocab-game/sprite-tower-ice.png',
   '/vocab-game/arcade-tower.png',
-];
-
-const WAYPOINTS: Array<{ x: number; y: number }> = [
-  { x: 16, y: 66 },
-  { x: 325, y: 66 },
-  { x: 325, y: 185 },
-  { x: 75, y: 185 },
-  { x: 75, y: 318 },
-  { x: 325, y: 318 },
-  { x: 325, y: 446 },
-  { x: 112, y: 446 },
-];
-
-const BUILD_SPOTS: Array<{ x: number; y: number }> = [
-  { x: 96, y: 124 },
-  { x: 196, y: 124 },
-  { x: 266, y: 124 },
-  { x: 158, y: 250 },
-  { x: 258, y: 250 },
-  { x: 365, y: 250 },
-  { x: 32, y: 250 },
-  { x: 145, y: 382 },
-  { x: 245, y: 382 },
-  { x: 368, y: 382 },
-];
-
-const SCENERY_TREES = [
-  { x: 24, y: 132, s: 0.9 },
-  { x: 374, y: 118, s: 1.0 },
-  { x: 376, y: 175, s: 0.8 },
-  { x: 24, y: 356, s: 0.95 },
-  { x: 28, y: 492, s: 0.9 },
-  { x: 196, y: 496, s: 0.85 },
-  { x: 274, y: 494, s: 1.0 },
-  { x: 376, y: 472, s: 0.95 },
-  { x: 162, y: 22, s: 0.85 },
-  { x: 284, y: 20, s: 0.95 },
-  { x: 372, y: 26, s: 0.85 },
-];
-
-const SCENERY_TORCHES = [
-  { x: 56, y: 36 },
-  { x: 354, y: 62 },
-  { x: 42, y: 186 },
-  { x: 354, y: 318 },
-  { x: 112, y: 484 },
+  '/vocab-game/flame.png',
 ];
 
 const TOWER_META: Record<
@@ -162,32 +152,42 @@ const TOWER_META: Record<
   arrow: {
     name: 'Pfeil',
     imgSrc: '/vocab-game/sprite-tower-arrow.png',
-    cost: 50,
-    range: 130,
-    damage: 19,
-    rate: 0.43,
+    cost: 55,
+    range: 132,
+    damage: 21,
+    rate: 0.42,
     color: '#34D399',
-    desc: 'Schnell & weit',
+    desc: 'Schnell · Lv3 Doppelschuss',
   },
   ice: {
     name: 'Eis',
     imgSrc: '/vocab-game/sprite-tower-ice.png',
-    cost: 75,
-    range: 116,
-    damage: 14,
-    rate: 0.82,
+    cost: 80,
+    range: 118,
+    damage: 15,
+    rate: 0.84,
     color: '#38BDF8',
-    desc: 'Eis-Splash',
+    desc: 'Frost-Splash · Lv3 Einfrieren',
+  },
+  mortar: {
+    name: 'Mörser',
+    imgSrc: '/vocab-game/flame.png',
+    cost: 95,
+    range: 136,
+    damage: 42,
+    rate: 1.55,
+    color: '#FB923C',
+    desc: 'Flächen-Bombe · Panzerbrecher',
   },
   bolt: {
     name: 'Blitz',
     imgSrc: '/vocab-game/arcade-tower.png',
-    cost: 100,
+    cost: 110,
     range: 122,
-    damage: 25,
-    rate: 0.9,
+    damage: 28,
+    rate: 0.88,
     color: '#FACC15',
-    desc: 'Kettenblitz',
+    desc: 'Kettenblitz · ignoriert Rüstung',
   },
 };
 
@@ -203,10 +203,57 @@ function drawJaggedLine(ctx: CanvasRenderingContext2D, x1: number, y1: number, x
   ctx.lineTo(x2, y2);
 }
 
+/** Custom 3D-shaded Siege Cannon Mortar Tower renderer. */
+function drawMortarTower(ctx: CanvasRenderingContext2D, level: number, fireAnim: number) {
+  // Fortified iron turret base
+  const g = ctx.createRadialGradient(-5, -6, 3, 0, 0, 20);
+  g.addColorStop(0, '#78716C');
+  g.addColorStop(0.65, '#44403C');
+  g.addColorStop(1, '#1C1917');
+  ctx.fillStyle = g;
+  ctx.strokeStyle = level === 3 ? '#FACC15' : '#FB923C';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Heavy bronze-iron mortar barrel pointing slightly up
+  const recoilY = Math.sin(fireAnim * Math.PI) * 5;
+  ctx.save();
+  ctx.translate(0, recoilY);
+  const bg = ctx.createLinearGradient(-10, -18, 10, 4);
+  bg.addColorStop(0, '#57534E');
+  bg.addColorStop(0.5, '#A8A29E');
+  bg.addColorStop(1, '#292524');
+  ctx.fillStyle = bg;
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(-9, -20, 18, 22, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing molten cannon mouth
+  ctx.fillStyle = '#0F172A';
+  ctx.beginPath();
+  ctx.ellipse(0, -18, 7, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = fireAnim > 0.2 ? '#FEF08A' : '#EA580C';
+  ctx.beginPath();
+  ctx.ellipse(0, -18, 4.5, 2.3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
+
+  const [started, setStarted] = useState(false);
+  const [mapId, setMapId] = useState<ThroneMapId>('emerald');
+  const [diffId, setDiffId] = useState<ThroneDifficultyId>('normal');
 
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -224,33 +271,58 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
   const meteorAimRef = useRef(false);
   meteorAimRef.current = meteorAim;
 
+  const [victoryPrompt, setVictoryPrompt] = useState<{ score: number; kills: number } | null>(null);
+
   const [hud, setHud] = useState({
-    gold: 145,
+    gold: 135,
     hp: 10,
+    maxHp: 10,
     wave: 1,
+    endless: false,
     score: 0,
     nextWaveIn: 0,
+    nextWaveHint: '',
     meteorCdSec: 0,
-    towersSnapshot: [] as Array<{ spotIdx: number; type: TowerType; level: number; totalSpent: number }>,
+    iceNovaCdSec: 0,
+    towersSnapshot: [] as Array<{
+      spotIdx: number;
+      type: TowerType;
+      level: number;
+      priority: TargetPriority;
+      totalSpent: number;
+    }>,
   });
 
   const actionsRef = useRef<{
     build: (spotIdx: number, type: TowerType) => void;
     upgrade: (spotIdx: number) => void;
+    togglePriority: (spotIdx: number) => void;
     sell: (spotIdx: number) => void;
     sendNextWave: () => void;
     castMeteor: (x: number, y: number) => void;
+    castIceNova: () => void;
+    claimVictory: () => void;
+    continueEndless: () => void;
   } | null>(null);
 
   useEffect(() => {
+    if (!started) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const map = THRONE_MAPS[mapId];
+    const diff = DIFFICULTIES[diffId];
+    const totalMult = map.scoreMult * diff.scoreMult;
+    const smoothRoad = buildSmoothPath(map.rawWaypoints, 26);
+
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = W * dpr;
-    canvas.height = H * dpr;
+    canvas.width = MAP_W * dpr;
+    canvas.height = MAP_H * dpr;
+
+    // Pre-render the ultra-detailed illustrated Kingdom-Rush battlefield ONCE!
+    const mapOffscreen = renderThroneMapOffscreen(map, smoothRoad, dpr);
 
     preloadArcadeSprites(SPRITE_PATHS);
     const throneImg = getArcadeSprite('/vocab-game/word-throne.png');
@@ -258,7 +330,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
     const orcImg = getArcadeSprite('/vocab-game/sprite-orc.png');
     const shamanImg = getArcadeSprite('/vocab-game/sprite-shaman.png');
     const dragonImg = getArcadeSprite('/vocab-game/boss-dragon.png');
-    const towerImgs: Record<TowerType, HTMLImageElement> = {
+    const towerImgs: Partial<Record<TowerType, HTMLImageElement>> = {
       arrow: getArcadeSprite('/vocab-game/sprite-tower-arrow.png'),
       ice: getArcadeSprite('/vocab-game/sprite-tower-ice.png'),
       bolt: getArcadeSprite('/vocab-game/arcade-tower.png'),
@@ -267,24 +339,15 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
     sfxStart();
     const juice = new JuiceSystem();
 
-    const stones: Array<{ x: number; y: number; r: number; shade: string }> = [];
-    for (let i = 0; i < WAYPOINTS.length - 1; i += 1) {
-      const a = WAYPOINTS[i];
-      const b = WAYPOINTS[i + 1];
-      const len = Math.hypot(b.x - a.x, b.y - a.y);
-      const steps = Math.floor(len / 14);
-      for (let s = 0; s < steps; s += 1) {
-        const t = s / Math.max(1, steps);
-        const px = a.x + (b.x - a.x) * t + (((i * 7 + s * 13) % 15) - 7);
-        const py = a.y + (b.y - a.y) * t + (((i * 11 + s * 5) % 15) - 7);
-        stones.push({
-          x: px,
-          y: py,
-          r: 2.8 + ((s * 3) % 3),
-          shade: s % 2 === 0 ? 'rgba(226, 232, 240, 0.14)' : 'rgba(15, 23, 42, 0.28)',
-        });
-      }
-    }
+    // Ambient drifting fireflies / volcanic embers
+    const ambientMotes = Array.from({ length: 24 }, () => ({
+      x: Math.random() * MAP_W,
+      y: Math.random() * MAP_H,
+      vx: (Math.random() - 0.5) * 14,
+      vy: map.theme === 'volcano' ? -(14 + Math.random() * 20) : (Math.random() - 0.5) * 10,
+      r: 1.3 + Math.random() * 1.6,
+      phase: Math.random() * Math.PI * 2,
+    }));
 
     const towers: Tower[] = [];
     const creeps: Creep[] = [];
@@ -292,75 +355,99 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
     const arcs: LightningArc[] = [];
     const meteors: FallingMeteor[] = [];
 
-    let gold = 145;
-    let throneHp = 10;
+    let gold = diff.startGold;
+    let throneHp = diff.startHp;
     let wave = 0;
+    let endlessMode = false;
+    let waitingVictoryChoice = false;
     let score = 0;
     let kills = 0;
     let nextCreepId = 1;
-    let waveQueue: Array<Creep['kind']> = [];
+    let waveQueue: CreepKind[] = [];
+    let currentSpawnInterval = 0.65;
     let spawnTimer = 0;
-    let interWaveTimer = 2.6;
-    let meteorCd = 0; // Ready immediately for fun first-wave action!
-    let dragonBanner = 0;
+    let interWaveTimer = 3.2;
+    let meteorCd = 0;
+    let iceNovaCd = 0;
+    let waveBanner = { text: '', sub: '', life: 0, isBoss: false };
     let gameOver = false;
     let hudTimer = 0;
 
     const syncHudNow = () => {
+      const nextSpec = getWaveSpec(wave + 1);
       setHud({
         gold,
         hp: throneHp,
+        maxHp: diff.startHp,
         wave: Math.max(1, wave),
+        endless: endlessMode,
         score,
-        nextWaveIn: waveQueue.length === 0 && creeps.length === 0 && wave < MAX_WAVES ? Math.ceil(interWaveTimer) : 0,
+        nextWaveIn:
+          !waitingVictoryChoice && waveQueue.length === 0 && creeps.length === 0 && (endlessMode || wave < CAMPAIGN_WAVES)
+            ? Math.ceil(interWaveTimer)
+            : 0,
+        nextWaveHint: nextSpec.hint,
         meteorCdSec: Math.ceil(meteorCd),
-        towersSnapshot: towers.map(t => ({ spotIdx: t.spotIdx, type: t.type, level: t.level, totalSpent: t.totalSpent })),
+        iceNovaCdSec: Math.ceil(iceNovaCd),
+        towersSnapshot: towers.map(t => ({
+          spotIdx: t.spotIdx,
+          type: t.type,
+          level: t.level,
+          priority: t.priority,
+          totalSpent: t.totalSpent,
+        })),
       });
     };
 
     const startWave = (num: number) => {
       wave = num;
-      const list: Array<Creep['kind']> = [];
-      const count = 6 + num * 2;
-      for (let i = 0; i < count; i += 1) {
-        if (num >= 3 && i % 4 === 2) list.push('orc');
-        else if (num >= 5 && i % 5 === 4) list.push('shaman');
-        else list.push('goblin');
-      }
-      if (num % 4 === 0) {
-        list.push('dragon');
-        dragonBanner = 2.1;
+      const spec = getWaveSpec(num);
+      waveQueue = spec.queue.slice();
+      currentSpawnInterval = spec.spawnInterval / (diff.speedMult > 1.1 ? 1.08 : 1);
+      spawnTimer = 0.25;
+      waveBanner = {
+        text: `WELLE ${num}: ${spec.title}`,
+        sub: spec.hint,
+        life: spec.isBossWave ? 2.4 : 1.85,
+        isBoss: spec.isBossWave,
+      };
+      if (spec.isBossWave) {
         sfxBossWarn();
         juice.addShake(7);
-      } else {
-        juice.addPopup(W / 2, 115, `⚔️ WELLE ${num} / ${MAX_WAVES}`, '#FEF08A', 16, 1.1);
       }
-      waveQueue = list;
-      spawnTimer = 0.25;
       syncHudNow();
     };
 
-    const spawnCreep = (kind: Creep['kind']) => {
-      const scale = 1 + (wave - 1) * 0.22;
+    const spawnCreep = (kind: CreepKind) => {
+      // Exponential scaling so waves 5..12+ get genuinely fierce!
+      const waveScale = Math.pow(1.24, wave - 1) * diff.hpMult;
+      const spdScale = diff.speedMult * (1 + Math.min(0.28, (wave - 1) * 0.016));
       const base =
         kind === 'dragon'
-          ? { hp: Math.round(230 * scale), speed: 44, reward: 75, damage: 3, r: 22 }
+          ? { hp: Math.round(285 * waveScale), speed: 46 * spdScale, armor: 0.15, slowResist: 0.48, reward: 55, damage: 4, r: 23 }
           : kind === 'orc'
-            ? { hp: Math.round(80 * scale), speed: 48, reward: 22, damage: 1, r: 16 }
+            ? { hp: Math.round(92 * waveScale), speed: 50 * spdScale, armor: 0.42, slowResist: 0.15, reward: 18, damage: 1, r: 16 }
             : kind === 'shaman'
-              ? { hp: Math.round(60 * scale), speed: 63, reward: 24, damage: 1, r: 15 }
-              : { hp: Math.round(42 * scale), speed: 75, reward: 15, damage: 1, r: 13 };
+              ? { hp: Math.round(68 * waveScale), speed: 60 * spdScale, armor: 0, slowResist: 0.1, reward: 22, damage: 1, r: 15 }
+              : kind === 'runner'
+                ? { hp: Math.round(36 * waveScale), speed: 102 * spdScale, armor: 0, slowResist: 0, reward: 12, damage: 1, r: 12 }
+                : { hp: Math.round(46 * waveScale), speed: 74 * spdScale, armor: 0, slowResist: 0, reward: 11, damage: 1, r: 13 };
+
       creeps.push({
         id: nextCreepId++,
         kind,
-        x: WAYPOINTS[0].x,
-        y: WAYPOINTS[0].y,
-        facing: 1,
+        x: smoothRoad[0].x,
+        y: smoothRoad[0].y,
+        facing: map.spawnPos.x < MAP_W / 2 ? 1 : -1,
         wpIndex: 1,
         hp: base.hp,
         maxHp: base.hp,
         speed: base.speed,
+        armor: base.armor,
+        slowResist: base.slowResist,
         slowTimer: 0,
+        freezeTimer: 0,
+        healCd: 2.6 + Math.random() * 1.4,
         hitFlash: 0,
         walkPhase: Math.random() * 6,
         reward: base.reward,
@@ -369,40 +456,63 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
       });
     };
 
-    const damageCreep = (c: Creep, dmg: number, applySlow = false) => {
+    const damageCreep = (
+      c: Creep,
+      rawDmg: number,
+      damageType: 'physical' | 'magic' | 'explosive',
+      applySlow = false,
+      freezeSec = 0
+    ) => {
       if (c.hp <= 0) return;
+      const armorFactor = damageType === 'physical' ? 1 - c.armor : 1;
+      const dmg = Math.max(1, Math.round(rawDmg * armorFactor));
       c.hp -= dmg;
       c.hitFlash = 0.09;
-      if (applySlow) c.slowTimer = Math.max(c.slowTimer, 2.5);
+      if (applySlow) {
+        c.slowTimer = Math.max(c.slowTimer, 2.4 * (1 - c.slowResist));
+      }
+      if (freezeSec > 0) {
+        c.freezeTimer = Math.max(c.freezeTimer, freezeSec * (1 - c.slowResist * 0.65));
+      }
+      // Dragon Enrage Sprint below 35% HP!
+      if (c.kind === 'dragon' && !c.enraged && c.hp > 0 && c.hp <= c.maxHp * 0.35) {
+        c.enraged = true;
+        c.speed *= 1.32;
+        juice.addWave(c.x, c.y, 55, '#F97316', 0.35, 3);
+        juice.addPopup(c.x, c.y - 26, '🔥 DRACHEN-WUT!', '#FB923C', 13);
+      }
+
       if (c.hp <= 0) {
         kills += 1;
         gold += c.reward;
-        score += c.kind === 'dragon' ? 350 : c.kind === 'orc' ? 70 : c.kind === 'shaman' ? 60 : 35;
+        const basePts =
+          c.kind === 'dragon' ? 420 : c.kind === 'orc' ? 85 : c.kind === 'shaman' ? 80 : c.kind === 'runner' ? 55 : 40;
+        score += Math.round(basePts * totalMult);
         sfxExplosion(c.kind === 'dragon');
         if (c.kind === 'dragon') {
-          juice.addHitStop(0.06);
-          juice.addShake(15);
+          juice.addHitStop(0.065);
+          juice.addShake(16);
           juice.addFlash('#FEF08A', 0.28);
-          juice.addWave(c.x, c.y, 100, '#FACC15', 0.5, 5);
-          juice.burst(c.x, c.y, '#FACC15', { count: 34, speed: 230, shape: 'star', secondaryColor: '#FB7185' });
-          juice.addPopup(c.x, c.y - 14, `🐉 DRACHE BESIEGT! +${c.reward}🪙`, '#FEF08A', 14, 1.2);
+          juice.addWave(c.x, c.y, 105, '#FACC15', 0.52, 5);
+          juice.burst(c.x, c.y, '#FACC15', { count: 36, speed: 240, shape: 'star', secondaryColor: '#FB7185' });
+          juice.addPopup(c.x, c.y - 16, `🐉 DRACHE BESIEGT! +${c.reward}🪙`, '#FEF08A', 14, 1.2);
         } else {
-          juice.burst(c.x, c.y, c.kind === 'shaman' ? '#C084FC' : '#34D399', {
-            count: 12,
+          juice.burst(c.x, c.y, c.kind === 'shaman' ? '#C084FC' : c.kind === 'runner' ? '#F43F5E' : '#34D399', {
+            count: 11,
             speed: 125,
             shape: 'star',
           });
-          juice.addPopup(c.x, c.y - 12, `+${c.reward}🪙`, '#FEF08A', 12, 0.7);
+          juice.addPopup(c.x, c.y - 12, `+${c.reward}🪙`, '#FEF08A', 11.5, 0.65);
         }
       }
     };
 
     actionsRef.current = {
       build: (spotIdx: number, type: TowerType) => {
-        if (gameOver) return;
+        if (gameOver || waitingVictoryChoice) return;
         const meta = TOWER_META[type];
         if (gold < meta.cost || towers.some(t => t.spotIdx === spotIdx)) return;
-        const spot = BUILD_SPOTS[spotIdx];
+        const spot = map.buildSpots[spotIdx];
         if (!spot) return;
         gold -= meta.cost;
         towers.push({
@@ -411,6 +521,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           y: spot.y,
           type,
           level: 1,
+          priority: type === 'bolt' || type === 'arrow' ? 'first' : 'first',
           cooldown: 0,
           fireAnim: 0,
           totalSpent: meta.cost,
@@ -422,26 +533,33 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         syncHudNow();
       },
       upgrade: (spotIdx: number) => {
-        if (gameOver) return;
+        if (gameOver || waitingVictoryChoice) return;
         const t = towers.find(item => item.spotIdx === spotIdx);
         if (!t || t.level >= 3) return;
-        const upgCost = Math.round(TOWER_META[t.type].cost * (t.level === 1 ? 0.9 : 1.35));
+        const upgCost = Math.round(TOWER_META[t.type].cost * (t.level === 1 ? 0.95 : 1.4));
         if (gold < upgCost) return;
         gold -= upgCost;
         t.level += 1;
         t.totalSpent += upgCost;
         sfxLevelUp();
-        juice.addWave(t.x, t.y, 60, '#FACC15', 0.42, 4);
+        juice.addWave(t.x, t.y, 62, '#FACC15', 0.42, 4);
         juice.burst(t.x, t.y, '#FACC15', { count: 22, speed: 145, shape: 'star' });
         juice.addPopup(t.x, t.y - 28, `★ STUFE ${t.level}!`, '#FEF08A', 14);
         setSelectedSpot(null);
         syncHudNow();
       },
+      togglePriority: (spotIdx: number) => {
+        const t = towers.find(item => item.spotIdx === spotIdx);
+        if (!t) return;
+        t.priority = t.priority === 'first' ? 'strongest' : 'first';
+        sfxCoin(1);
+        syncHudNow();
+      },
       sell: (spotIdx: number) => {
-        if (gameOver) return;
+        if (gameOver || waitingVictoryChoice) return;
         const idx = towers.findIndex(item => item.spotIdx === spotIdx);
         if (idx === -1) return;
-        const refund = Math.round(towers[idx].totalSpent * 0.7);
+        const refund = Math.round(towers[idx].totalSpent * 0.72);
         gold += refund;
         juice.burst(towers[idx].x, towers[idx].y, '#FACC15', { count: 12, speed: 110, shape: 'dot' });
         juice.addPopup(towers[idx].x, towers[idx].y - 16, `+${refund} 🪙`, '#FEF08A', 13);
@@ -451,16 +569,17 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         syncHudNow();
       },
       sendNextWave: () => {
-        if (gameOver || waveQueue.length > 0 || wave >= MAX_WAVES) return;
+        if (gameOver || waitingVictoryChoice || waveQueue.length > 0) return;
+        if (!endlessMode && wave >= CAMPAIGN_WAVES) return;
         if (creeps.length === 0) {
-          gold += 15;
+          gold += 18;
           sfxCoin(2);
-          juice.addPopup(W - 80, 48, '+15 🪙 FRÜHSTART', '#FEF08A', 13);
+          juice.addPopup(MAP_W - 88, 48, '+18 🪙 FRÜHSTART', '#FEF08A', 13);
           startWave(wave + 1);
         }
       },
       castMeteor: (tx: number, ty: number) => {
-        if (gameOver || meteorCd > 0) return;
+        if (gameOver || waitingVictoryChoice || meteorCd > 0) return;
         meteorCd = METEOR_COOLDOWN;
         setMeteorAim(false);
         meteors.push({
@@ -469,9 +588,48 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           startX: tx + 135,
           startY: -70,
           progress: 0,
-          damage: 115 + wave * 22,
+          damage: Math.round((125 + wave * 34) * Math.pow(1.12, Math.max(0, wave - 4))),
         });
         sfxMeteorStrike();
+        syncHudNow();
+      },
+      castIceNova: () => {
+        if (gameOver || waitingVictoryChoice || iceNovaCd > 0) return;
+        iceNovaCd = ICE_NOVA_COOLDOWN;
+        sfxIceNova();
+        juice.addHitStop(0.05);
+        juice.addShake(8);
+        juice.addFlash('#7DD3FC', 0.34);
+        juice.addWave(MAP_W / 2, MAP_H / 2, 340, '#38BDF8', 0.65, 7);
+        juice.addPopup(MAP_W / 2, MAP_H * 0.42, '❄️ EIS-NOVA! ALLE EINGEFROREN!', '#E0F2FE', 16, 1.25);
+        const frostDmg = Math.round(30 + wave * 12);
+        for (const c of creeps) {
+          if (c.hp <= 0) continue;
+          damageCreep(c, frostDmg, 'magic', true, 2.7);
+          juice.burst(c.x, c.y, '#BAE6FD', { count: 7, speed: 95, shape: 'shard' });
+        }
+        syncHudNow();
+      },
+      claimVictory: () => {
+        if (gameOver) return;
+        gameOver = true;
+        const victoryBonus = Math.round((1200 + throneHp * 110) * totalMult);
+        score += victoryBonus;
+        sfxLevelUp();
+        setVictoryPrompt(null);
+        finishRef.current(
+          score,
+          `🏆 THRON GERETTET! ${map.name} (${diff.name}) · ${kills} Gegner`
+        );
+      },
+      continueEndless: () => {
+        endlessMode = true;
+        waitingVictoryChoice = false;
+        setVictoryPrompt(null);
+        gold += 90;
+        interWaveTimer = 4.0;
+        sfxLevelUp();
+        juice.addPopup(MAP_W / 2, MAP_H * 0.4, '🔥 ENDLOS-MODUS! +90 🪙', '#FEF08A', 17, 1.3);
         syncHudNow();
       },
     };
@@ -479,8 +637,8 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
     const onCanvasClick = (e: PointerEvent) => {
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
-      const cx = ((e.clientX - rect.left) / rect.width) * W;
-      const cy = ((e.clientY - rect.top) / rect.height) * H;
+      const cx = ((e.clientX - rect.left) / rect.width) * MAP_W;
+      const cy = ((e.clientY - rect.top) / rect.height) * MAP_H;
 
       if (meteorAimRef.current) {
         actionsRef.current?.castMeteor(cx, cy);
@@ -488,8 +646,8 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
       }
 
       let hit: number | null = null;
-      BUILD_SPOTS.forEach((spot, idx) => {
-        if (Math.hypot(cx - spot.x, cy - spot.y) <= 28) hit = idx;
+      map.buildSpots.forEach((spot, idx) => {
+        if (Math.hypot(cx - spot.x, cy - spot.y) <= 27) hit = idx;
       });
       setSelectedSpot(prev => (prev === hit ? null : hit));
     };
@@ -503,16 +661,29 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
       rafId = requestAnimationFrame(frame);
       const rawDt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
-      if (pausedRef.current || gameOver) return;
+      if (pausedRef.current || gameOver || waitingVictoryChoice) return;
 
       const frozen = juice.consumeHitStop(rawDt);
-      const dt = frozen ? 0 : rawDt * (fastRef.current ? 1.9 : 1);
+      const dt = frozen ? 0 : rawDt * (fastRef.current ? 1.85 : 1);
 
       if (!frozen) {
-        if (dragonBanner > 0) dragonBanner = Math.max(0, dragonBanner - rawDt);
+        if (waveBanner.life > 0) waveBanner.life = Math.max(0, waveBanner.life - rawDt);
         if (meteorCd > 0) meteorCd = Math.max(0, meteorCd - dt);
+        if (iceNovaCd > 0) iceNovaCd = Math.max(0, iceNovaCd - dt);
 
-        // Update Falling Meteors!
+        for (const m of ambientMotes) {
+          m.x += m.vx * rawDt;
+          m.y += m.vy * rawDt;
+          if (m.y < -10) {
+            m.y = MAP_H + 10;
+            m.x = Math.random() * MAP_W;
+          }
+          if (m.y > MAP_H + 10) m.y = -10;
+          if (m.x < -10) m.x = MAP_W + 10;
+          if (m.x > MAP_W + 10) m.x = -10;
+        }
+
+        // Falling Meteors
         for (let i = meteors.length - 1; i >= 0; i -= 1) {
           const m = meteors[i];
           m.progress += rawDt * 3.4;
@@ -533,7 +704,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
             juice.addHitStop(0.06);
             juice.addShake(16);
             juice.addFlash('#FB923C', 0.34);
-            juice.addDecal(m.targetX, m.targetY, 46, '#0F172A', 6);
+            juice.addDecal(m.targetX, m.targetY, 46, '#0F172A', 7);
             juice.addWave(m.targetX, m.targetY, 102, '#FACC15', 0.45, 6);
             juice.addWave(m.targetX, m.targetY, 76, '#F43F5E', 0.35, 4);
             juice.burst(m.targetX, m.targetY, '#FB923C', {
@@ -548,7 +719,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
             for (const c of creeps) {
               if (c.hp > 0 && Math.hypot(c.x - m.targetX, c.y - m.targetY) <= 88) {
                 hitCount += 1;
-                damageCreep(c, m.damage, false);
+                damageCreep(c, m.damage, 'explosive', false);
               }
             }
             juice.addPopup(
@@ -556,7 +727,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
               m.targetY - 22,
               hitCount > 0 ? `☄️ METEOR! (${hitCount}×)` : '☄️ METEOR-SCHLAG!',
               '#FEF08A',
-              16,
+              15,
               1.15
             );
           }
@@ -568,15 +739,15 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           if (spawnTimer <= 0) {
             const next = waveQueue.shift()!;
             spawnCreep(next);
-            spawnTimer = next === 'dragon' ? 1.4 : Math.max(0.45, 0.92 - wave * 0.03);
+            spawnTimer = next === 'dragon' ? 1.35 : next === 'runner' ? currentSpawnInterval * 0.72 : currentSpawnInterval;
           }
         } else if (creeps.length === 0) {
-          if (wave >= MAX_WAVES) {
-            gameOver = true;
-            const victoryBonus = 1000 + throneHp * 90;
-            score += victoryBonus;
+          if (!endlessMode && wave >= CAMPAIGN_WAVES) {
+            waitingVictoryChoice = true;
             sfxLevelUp();
-            finishRef.current(score, `🏆 THRON GERETTET! Alle 12 Wellen · ${kills} Gegner besiegt`);
+            const previewScore = score + Math.round((1200 + throneHp * 110) * totalMult);
+            setVictoryPrompt({ score: previewScore, kills });
+            syncHudNow();
             return;
           }
           interWaveTimer -= dt;
@@ -586,7 +757,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           }
         }
 
-        // Move creeps
+        // Move creeps + Shaman Healing Aura!
         for (let i = creeps.length - 1; i >= 0; i -= 1) {
           const c = creeps[i];
           if (c.hp <= 0) {
@@ -594,31 +765,59 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
             continue;
           }
           if (c.slowTimer > 0) c.slowTimer = Math.max(0, c.slowTimer - dt);
+          if (c.freezeTimer > 0) c.freezeTimer = Math.max(0, c.freezeTimer - dt);
           if (c.hitFlash > 0) c.hitFlash = Math.max(0, c.hitFlash - rawDt);
-          c.walkPhase += dt * (c.slowTimer > 0 ? 5 : 10);
 
-          const wp = WAYPOINTS[c.wpIndex];
+          // Dark Shaman heals nearby wounded allies!
+          if (c.kind === 'shaman' && c.freezeTimer <= 0) {
+            c.healCd -= dt;
+            if (c.healCd <= 0) {
+              c.healCd = 3.6;
+              let healedAny = false;
+              for (const ally of creeps) {
+                if (ally.hp > 0 && ally.hp < ally.maxHp && Math.hypot(ally.x - c.x, ally.y - c.y) <= 78) {
+                  ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.18));
+                  healedAny = true;
+                }
+              }
+              if (healedAny) {
+                sfxHeal();
+                juice.addWave(c.x, c.y, 76, '#34D399', 0.45, 3);
+                juice.addPopup(c.x, c.y - 20, '+HEILUNG!', '#6EE7B7', 11.5, 0.75);
+              }
+            }
+          }
+
+          if (c.freezeTimer > 0) continue; // Frozen solid!
+
+          c.walkPhase += dt * (c.slowTimer > 0 ? 5.5 : c.kind === 'runner' ? 14 : 10);
+
+          const wp = smoothRoad[c.wpIndex];
           if (!wp) {
             creeps.splice(i, 1);
             throneHp = Math.max(0, throneHp - c.damage);
             sfxHit();
-            juice.addShake(12);
-            juice.addFlash('#F43F5E', 0.28);
-            juice.addWave(82, 446, 65, '#FB7185', 0.4, 4);
-            juice.burst(88, 446, '#FB7185', { count: 18, speed: 160, shape: 'shard' });
-            juice.addPopup(88, 420, `-${c.damage} 👑`, '#FDA4AF', 15);
+            juice.addShake(14);
+            juice.addFlash('#F43F5E', 0.32);
+            juice.addWave(map.thronePos.x, map.thronePos.y, 70, '#FB7185', 0.42, 4);
+            juice.burst(map.thronePos.x, map.thronePos.y, '#FB7185', { count: 20, speed: 165, shape: 'shard' });
+            juice.addPopup(map.thronePos.x, map.thronePos.y - 24, `-${c.damage} 👑`, '#FDA4AF', 16);
             if (throneHp <= 0) {
               gameOver = true;
               sfxGameOver();
-              finishRef.current(score, `Welle ${wave} von ${MAX_WAVES} · ${kills} Gegner besiegt`);
+              finishRef.current(
+                score,
+                `${map.name} (${diff.name}) · Welle ${wave} · ${kills} Gegner besiegt`
+              );
               return;
             }
             continue;
           }
+
           const dx = wp.x - c.x;
           const dy = wp.y - c.y;
           const dist = Math.hypot(dx, dy);
-          if (Math.abs(dx) > 1) c.facing = dx > 0 ? 1 : -1;
+          if (Math.abs(dx) > 0.6) c.facing = dx > 0 ? 1 : -1;
           const move = c.speed * (c.slowTimer > 0 ? 0.5 : 1) * dt;
           if (dist <= move) {
             c.x = wp.x;
@@ -630,7 +829,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           }
         }
 
-        // Towers fire
+        // Towers aim & fire (respecting Target Priority!)
         for (const t of towers) {
           if (t.fireAnim > 0) t.fireAnim = Math.max(0, t.fireAnim - dt * 5);
           if (t.cooldown > 0) t.cooldown -= dt;
@@ -638,16 +837,15 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
 
           const meta = TOWER_META[t.type];
           const range = meta.range + (t.level - 1) * 16;
-          const dmg = Math.round(meta.damage * (1 + (t.level - 1) * 0.65));
+          const dmg = Math.round(meta.damage * (1 + (t.level - 1) * 0.72));
 
-          let best: Creep | null = null;
-          for (const c of creeps) {
-            if (c.hp <= 0) continue;
-            if (Math.hypot(c.x - t.x, c.y - t.y) <= range) {
-              if (!best || c.wpIndex > best.wpIndex) best = c;
-            }
-          }
-          if (!best) continue;
+          const inRange = creeps.filter(c => c.hp > 0 && Math.hypot(c.x - t.x, c.y - t.y) <= range);
+          if (inRange.length === 0) continue;
+
+          inRange.sort((a, b) =>
+            t.priority === 'strongest' ? b.hp - a.hp : b.wpIndex - a.wpIndex
+          );
+          const best = inRange[0];
 
           t.cooldown = meta.rate * (1 - (t.level - 1) * 0.12);
           t.fireAnim = 1;
@@ -659,7 +857,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
             let anchor = best;
             while (hitTargets.length < maxChain) {
               let nextHop: Creep | null = null;
-              let bestDist = 98;
+              let bestDist = 102;
               for (const c of creeps) {
                 if (c.hp <= 0 || hitTargets.includes(c)) continue;
                 const d = Math.hypot(c.x - anchor.x, c.y - anchor.y);
@@ -675,27 +873,75 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
             const pts = [{ x: t.x, y: t.y - 16 }, ...hitTargets.map(c => ({ x: c.x, y: c.y }))];
             arcs.push({ points: pts, life: 0.22, maxLife: 0.22 });
             hitTargets.forEach((target, idx) => {
-              damageCreep(target, Math.round(dmg * (idx === 0 ? 1 : 0.74)), false);
+              damageCreep(target, Math.round(dmg * (idx === 0 ? 1 : 0.75)), 'magic', false);
               juice.burst(target.x, target.y, '#FEF08A', { count: 5, speed: 95, size: 2.2 });
             });
-          } else {
-            if (t.type === 'ice') sfxFreeze();
-            else sfxLaser();
+          } else if (t.type === 'mortar') {
+            sfxCannon();
+            juice.burst(t.x, t.y - 18, '#FB923C', { count: 7, speed: 80, size: 3.5, shape: 'smoke' });
             const dx = best.x - t.x;
-            const dy = best.y - (t.y - 12);
+            const dy = best.y - (t.y - 16);
             const len = Math.hypot(dx, dy) || 1;
-            const speed = t.type === 'arrow' ? 450 : 340;
+            const speed = 265;
             projectiles.push({
               x: t.x,
-              y: t.y - 12,
+              y: t.y - 16,
               vx: (dx / len) * speed,
               vy: (dy / len) * speed,
               targetId: best.id,
+              targetX: best.x,
+              targetY: best.y,
               speed,
               damage: dmg,
-              kind: t.type,
-              color: meta.color,
+              kind: 'mortar',
+              splashR: 54 + t.level * 10,
+              freezeSec: 0,
+              color: '#FB923C',
             });
+          } else if (t.type === 'ice') {
+            sfxFreeze();
+            const dx = best.x - t.x;
+            const dy = best.y - (t.y - 12);
+            const len = Math.hypot(dx, dy) || 1;
+            projectiles.push({
+              x: t.x,
+              y: t.y - 12,
+              vx: (dx / len) * 340,
+              vy: (dy / len) * 340,
+              targetId: best.id,
+              targetX: best.x,
+              targetY: best.y,
+              speed: 340,
+              damage: dmg,
+              kind: 'ice',
+              splashR: 48 + t.level * 6,
+              freezeSec: t.level === 3 ? 0.85 : 0,
+              color: '#38BDF8',
+            });
+          } else {
+            // Arrow Watchtower (Lv 3 shoots a double volley!)
+            sfxLaser();
+            const targets = t.level === 3 ? inRange.slice(0, 2) : [best];
+            for (const tgt of targets) {
+              const dx = tgt.x - t.x;
+              const dy = tgt.y - (t.y - 12);
+              const len = Math.hypot(dx, dy) || 1;
+              projectiles.push({
+                x: t.x,
+                y: t.y - 12,
+                vx: (dx / len) * 470,
+                vy: (dy / len) * 470,
+                targetId: tgt.id,
+                targetX: tgt.x,
+                targetY: tgt.y,
+                speed: 470,
+                damage: dmg,
+                kind: 'arrow',
+                splashR: 0,
+                freezeSec: 0,
+                color: '#34D399',
+              });
+            }
           }
         }
 
@@ -703,27 +949,48 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         for (let i = projectiles.length - 1; i >= 0; i -= 1) {
           const pr = projectiles[i];
           const target = creeps.find(c => c.id === pr.targetId && c.hp > 0);
-          if (!target) {
+          if (target) {
+            pr.targetX = target.x;
+            pr.targetY = target.y;
+          } else if (pr.kind === 'arrow') {
             projectiles.splice(i, 1);
             continue;
           }
-          const dx = target.x - pr.x;
-          const dy = target.y - pr.y;
+
+          const dx = pr.targetX - pr.x;
+          const dy = pr.targetY - pr.y;
           const dist = Math.hypot(dx, dy);
           pr.vx = (dx / (dist || 1)) * pr.speed;
           pr.vy = (dy / (dist || 1)) * pr.speed;
-          if (dist <= pr.speed * dt + target.r) {
+
+          if (dist <= pr.speed * dt + (target ? target.r : 10)) {
             projectiles.splice(i, 1);
-            if (pr.kind === 'ice') {
-              juice.addWave(target.x, target.y, 48, '#38BDF8', 0.34, 3);
-              juice.burst(target.x, target.y, '#7DD3FC', { count: 12, speed: 120, shape: 'shard' });
+            if (pr.kind === 'mortar') {
+              sfxExplosion(false);
+              juice.addShake(5);
+              juice.addDecal(pr.targetX, pr.targetY, 24, '#0F172A', 3.5);
+              juice.addWave(pr.targetX, pr.targetY, pr.splashR, '#FB923C', 0.34, 4);
+              juice.burst(pr.targetX, pr.targetY, '#FB923C', {
+                count: 16,
+                speed: 155,
+                shape: 'star',
+                secondaryColor: '#FEF08A',
+              });
               for (const c of creeps) {
-                if (c.hp > 0 && Math.hypot(c.x - target.x, c.y - target.y) <= 48) {
-                  damageCreep(c, pr.damage, true);
+                if (c.hp > 0 && Math.hypot(c.x - pr.targetX, c.y - pr.targetY) <= pr.splashR) {
+                  damageCreep(c, pr.damage, 'explosive', false);
                 }
               }
-            } else {
-              damageCreep(target, pr.damage, false);
+            } else if (pr.kind === 'ice') {
+              juice.addWave(pr.targetX, pr.targetY, pr.splashR, '#38BDF8', 0.34, 3);
+              juice.burst(pr.targetX, pr.targetY, '#7DD3FC', { count: 12, speed: 120, shape: 'shard' });
+              for (const c of creeps) {
+                if (c.hp > 0 && Math.hypot(c.x - pr.targetX, c.y - pr.targetY) <= pr.splashR) {
+                  damageCreep(c, pr.damage, 'magic', true, pr.freezeSec);
+                }
+              }
+            } else if (target) {
+              damageCreep(target, pr.damage, 'physical', false);
               juice.burst(target.x, target.y, '#6EE7B7', { count: 4, speed: 80, size: 2 });
             }
           } else {
@@ -740,7 +1007,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         juice.update(rawDt);
 
         hudTimer += rawDt;
-        if (hudTimer >= 0.14) {
+        if (hudTimer >= 0.13) {
           hudTimer = 0;
           syncHudNow();
         }
@@ -753,131 +1020,68 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         ctx.translate((Math.random() - 0.5) * juice.shake, (Math.random() - 0.5) * juice.shake);
       }
 
-      // 1. Enchanted Forest Meadow
-      const bg = ctx.createLinearGradient(0, 0, 0, H);
-      bg.addColorStop(0, '#0D2A29');
-      bg.addColorStop(0.5, '#12313B');
-      bg.addColorStop(1, '#171C44');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, W, H);
+      // 1. Blit Ultra-Detailed Pre-Rendered Illustrated Map (< 0.2ms!)
+      ctx.drawImage(mapOffscreen, 0, 0, MAP_W, MAP_H);
 
-      ctx.fillStyle = 'rgba(52, 211, 153, 0.08)';
-      ctx.beginPath();
-      ctx.ellipse(180, 125, 130, 46, 0, 0, Math.PI * 2);
-      ctx.ellipse(210, 252, 110, 40, 0, 0, Math.PI * 2);
-      ctx.ellipse(205, 382, 120, 42, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // 2. Cobblestone Fantasy Road
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
-      ctx.lineWidth = 46;
-      ctx.beginPath();
-      WAYPOINTS.forEach((wp, i) => (i === 0 ? ctx.moveTo(wp.x, wp.y) : ctx.lineTo(wp.x, wp.y)));
-      ctx.stroke();
-
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 39;
-      ctx.stroke();
-
-      ctx.strokeStyle = '#312E59';
-      ctx.lineWidth = 33;
-      ctx.stroke();
-
-      // Subtle animated directional rune flow along road
+      // 2. Animated Water Ripples / Lava Glow Pulse along River!
       ctx.save();
-      ctx.strokeStyle = 'rgba(196, 181, 253, 0.2)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 14]);
-      ctx.lineDashOffset = -ts / 45;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = map.theme === 'volcano' ? 'rgba(254, 240, 138, 0.52)' : 'rgba(224, 242, 254, 0.5)';
+      ctx.lineWidth = map.theme === 'volcano' ? 4 : 3;
+      ctx.setLineDash([8, 22]);
+      ctx.lineDashOffset = -ts / (map.theme === 'volcano' ? 50 : 28);
+      ctx.beginPath();
+      map.riverPoints.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
       ctx.restore();
 
-      for (const st of stones) {
-        ctx.fillStyle = st.shade;
-        ctx.beginPath();
-        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Meteor Scorch Crater Decals on Road!
+      // 3. Scorch Decals (Meteors & Mortar Blasts)
       juice.renderDecals(ctx);
 
-      // 3. Pine Trees & Flickering Warm Torches
-      for (const tr of SCENERY_TREES) {
-        ctx.save();
-        ctx.translate(tr.x, tr.y);
-        ctx.scale(tr.s, tr.s);
-        ctx.fillStyle = 'rgba(0,0,0,0.32)';
-        ctx.beginPath();
-        ctx.ellipse(0, 10, 13, 6, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#065F46';
-        ctx.beginPath();
-        ctx.moveTo(0, -16);
-        ctx.lineTo(13, 7);
-        ctx.lineTo(-13, 7);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = '#10B981';
-        ctx.beginPath();
-        ctx.moveTo(0, -21);
-        ctx.lineTo(9.5, -2);
-        ctx.lineTo(-9.5, -2);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      }
-
-      for (const tc of SCENERY_TORCHES) {
+      // 4. Flickering Campfire Torches & Waving Citadel Banners
+      for (const tc of map.torches) {
         const fl = 0.8 + 0.25 * Math.sin(ts / 95 + tc.x);
-        const tg = ctx.createRadialGradient(tc.x, tc.y, 2, tc.x, tc.y, 22 * fl);
-        tg.addColorStop(0, 'rgba(251, 191, 36, 0.55)');
+        const tg = ctx.createRadialGradient(tc.x, tc.y, 2, tc.x, tc.y, 20 * fl);
+        tg.addColorStop(0, 'rgba(251, 191, 36, 0.62)');
         tg.addColorStop(1, 'rgba(251, 146, 60, 0)');
         ctx.fillStyle = tg;
         ctx.beginPath();
-        ctx.arc(tc.x, tc.y, 22 * fl, 0, Math.PI * 2);
+        ctx.arc(tc.x, tc.y, 20 * fl, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#FEF08A';
         ctx.beginPath();
-        ctx.arc(tc.x, tc.y, 3 * fl, 0, Math.PI * 2);
+        ctx.arc(tc.x, tc.y, 2.8 * fl, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // 4. Swirling Enemy Spawn Portal
-      drawMagicPortal(ctx, 18, 66, 20, '#F472B6', '#9333EA', ts);
+      // 5. Swirling Enemy Spawn Portal
+      drawMagicPortal(ctx, map.spawnPos.x, map.spawnPos.y, 21, '#F472B6', '#9333EA', ts);
 
-      // 5. Radiant Golden Word Throne
+      // 6. Radiant Golden Word Throne + Animated Golden Aura
       ctx.save();
-      ctx.translate(78, 446);
-      const tPulse = 1 + Math.sin(ts / 280) * 0.07;
-      const tg = ctx.createRadialGradient(0, 0, 8, 0, 0, 44 * tPulse);
+      ctx.translate(map.thronePos.x, map.thronePos.y);
+      const tPulse = 1 + Math.sin(ts / 280) * 0.08;
+      const tg = ctx.createRadialGradient(0, 0, 8, 0, 0, 46 * tPulse);
       tg.addColorStop(0, 'rgba(250, 204, 21, 0.5)');
-      tg.addColorStop(0.65, 'rgba(250, 204, 21, 0.16)');
+      tg.addColorStop(0.65, 'rgba(250, 204, 21, 0.14)');
       tg.addColorStop(1, 'rgba(250, 204, 21, 0)');
       ctx.fillStyle = tg;
       ctx.beginPath();
-      ctx.arc(0, 0, 44 * tPulse, 0, Math.PI * 2);
+      ctx.arc(0, 0, 46 * tPulse, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 6, 26, 0, Math.PI * 2);
-      ctx.stroke();
-      if (isSpriteReady(throneImg)) ctx.drawImage(throneImg, -34, -36, 68, 68);
+      if (isSpriteReady(throneImg)) ctx.drawImage(throneImg, -33, -36, 66, 66);
       ctx.restore();
 
-      // 6. Build Plots & REAL 3D TOWER SPRITES!
-      BUILD_SPOTS.forEach((spot, idx) => {
+      // 7. Build Spots & 4 Tower Types (3 Real 3D Sprites + Detailed 3D Siege Mortar!)
+      map.buildSpots.forEach((spot, idx) => {
         const built = towers.find(t => t.spotIdx === idx);
         const isSel = selectedSpotRef.current === idx && !meteorAimRef.current;
 
         if (isSel) {
-          const r = built ? TOWER_META[built.type].range + (built.level - 1) * 16 : 118;
-          ctx.fillStyle = built ? 'rgba(129, 140, 248, 0.15)' : 'rgba(250, 204, 21, 0.09)';
-          ctx.strokeStyle = built ? 'rgba(165, 180, 252, 0.65)' : 'rgba(250, 204, 21, 0.45)';
-          ctx.lineWidth = 1.6;
+          const r = built ? TOWER_META[built.type].range + (built.level - 1) * 16 : 124;
+          ctx.fillStyle = built ? 'rgba(129, 140, 248, 0.16)' : 'rgba(250, 204, 21, 0.1)';
+          ctx.strokeStyle = built ? 'rgba(199, 210, 254, 0.72)' : 'rgba(250, 204, 21, 0.52)';
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
           ctx.arc(spot.x, spot.y, r, 0, Math.PI * 2);
           ctx.fill();
@@ -886,14 +1090,14 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
 
         if (!built) {
           ctx.save();
-          ctx.fillStyle = isSel ? 'rgba(250, 204, 21, 0.3)' : 'rgba(15, 23, 42, 0.52)';
-          ctx.strokeStyle = isSel ? '#FACC15' : 'rgba(148, 163, 184, 0.55)';
+          ctx.fillStyle = isSel ? 'rgba(250, 204, 21, 0.35)' : 'rgba(15, 23, 42, 0.45)';
+          ctx.strokeStyle = isSel ? '#FACC15' : 'rgba(254, 240, 138, 0.55)';
           ctx.lineWidth = isSel ? 2.6 : 1.6;
           ctx.beginPath();
-          ctx.arc(spot.x, spot.y, 19, 0, Math.PI * 2);
+          ctx.arc(spot.x, spot.y, 17, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
-          ctx.fillStyle = isSel ? '#FEF08A' : '#CBD5E1';
+          ctx.fillStyle = isSel ? '#FEF08A' : '#FFFFFF';
           ctx.font = '900 18px system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -901,18 +1105,11 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           ctx.restore();
         } else {
           const meta = TOWER_META[built.type];
-          const recoilScale = 1 + Math.sin(built.fireAnim * Math.PI) * 0.14;
+          const recoilScale = 1 + Math.sin(built.fireAnim * Math.PI) * 0.13;
           const levelScale = 1 + (built.level - 1) * 0.08;
           ctx.save();
           ctx.translate(built.x, built.y);
 
-          // Ground shadow
-          ctx.fillStyle = 'rgba(0,0,0,0.45)';
-          ctx.beginPath();
-          ctx.ellipse(0, 14, 21, 10, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Level glow aura ring under tower
           if (built.level >= 2 || isSel) {
             ctx.strokeStyle = isSel ? '#FFFFFF' : built.level === 3 ? '#FACC15' : meta.color;
             ctx.lineWidth = built.level === 3 ? 2.6 : 1.8;
@@ -922,17 +1119,13 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           }
 
           ctx.scale(recoilScale * levelScale, recoilScale * levelScale);
-          const spr = towerImgs[built.type];
-          if (isSpriteReady(spr)) {
-            ctx.drawImage(spr, -25, -30, 50, 50);
+          if (built.type === 'mortar') {
+            drawMortarTower(ctx, built.level, built.fireAnim);
           } else {
-            ctx.fillStyle = meta.color;
-            ctx.beginPath();
-            ctx.arc(0, 0, 18, 0, Math.PI * 2);
-            ctx.fill();
+            const spr = towerImgs[built.type];
+            if (isSpriteReady(spr)) ctx.drawImage(spr, -25, -31, 50, 50);
           }
 
-          // Orbiting frost shards on Ice Spire
           if (built.type === 'ice') {
             for (let k = 0; k < built.level; k += 1) {
               const ang = ts / 450 + (k * Math.PI * 2) / built.level;
@@ -944,35 +1137,55 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           }
           ctx.restore();
 
-          // Level Stars Pill
           ctx.font = '900 10px system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = '#FEF08A';
-          ctx.fillText('★'.repeat(built.level), built.x, built.y + 24);
+          ctx.strokeStyle = '#0F172A';
+          ctx.lineWidth = 3;
+          ctx.strokeText('★'.repeat(built.level), built.x, built.y + 23);
+          ctx.fillText('★'.repeat(built.level), built.x, built.y + 23);
         }
       });
 
-      // 7. 3D Sprite Creeps
+      // 8. 3D Sprite Creeps (Goblin, Shadow Runner, Armored Orc, Healer Shaman, Boss Dragon)
       for (const c of creeps) {
         if (c.hp <= 0) continue;
-        const bob = Math.abs(Math.sin(c.walkPhase)) * (c.kind === 'dragon' ? 5 : 3.5);
+        const bob = c.freezeTimer > 0 ? 0 : Math.abs(Math.sin(c.walkPhase)) * (c.kind === 'dragon' ? 5 : 3.6);
         ctx.save();
         ctx.translate(c.x, c.y);
 
-        ctx.fillStyle = 'rgba(0,0,0,0.42)';
+        // Ground shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.44)';
         ctx.beginPath();
-        ctx.ellipse(0, c.r * 0.65, c.r * 0.9, c.r * 0.42, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, c.r * 0.65, c.r * 0.92, c.r * 0.42, 0, 0, Math.PI * 2);
         ctx.fill();
 
+        // Special Enemy Auras
         if (c.kind === 'dragon') {
-          const da = ctx.createRadialGradient(0, -bob, 6, 0, -bob, c.r * 1.7);
-          da.addColorStop(0, 'rgba(249, 115, 22, 0.52)');
+          const da = ctx.createRadialGradient(0, -bob, 6, 0, -bob, c.r * 1.8);
+          da.addColorStop(0, c.enraged ? 'rgba(239, 68, 68, 0.72)' : 'rgba(249, 115, 22, 0.5)');
           da.addColorStop(1, 'rgba(249, 115, 22, 0)');
           ctx.fillStyle = da;
           ctx.beginPath();
-          ctx.arc(0, -bob, c.r * 1.7, 0, Math.PI * 2);
+          ctx.arc(0, -bob, c.r * 1.8, 0, Math.PI * 2);
           ctx.fill();
+        } else if (c.kind === 'runner') {
+          // Dark crimson speed aura
+          const ra = ctx.createRadialGradient(0, -bob, 2, 0, -bob, c.r * 1.5);
+          ra.addColorStop(0, 'rgba(244, 63, 94, 0.55)');
+          ra.addColorStop(1, 'rgba(244, 63, 94, 0)');
+          ctx.fillStyle = ra;
+          ctx.beginPath();
+          ctx.arc(0, -bob, c.r * 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (c.kind === 'shaman') {
+          // Emerald healing staff aura
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, -bob, c.r * 1.25 + Math.sin(ts / 180) * 2, 0, Math.PI * 2);
+          ctx.stroke();
         }
 
         const spr =
@@ -983,7 +1196,16 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
               : c.kind === 'shaman'
                 ? shamanImg
                 : goblinImg;
-        const sz = c.kind === 'dragon' ? 58 : c.kind === 'orc' ? 40 : c.kind === 'shaman' ? 38 : 34;
+        const sz =
+          c.kind === 'dragon'
+            ? 60
+            : c.kind === 'orc'
+              ? 41
+              : c.kind === 'shaman'
+                ? 39
+                : c.kind === 'runner'
+                  ? 31
+                  : 35;
 
         ctx.save();
         ctx.translate(0, -bob - 3);
@@ -991,7 +1213,16 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         if (isSpriteReady(spr)) ctx.drawImage(spr, -sz / 2, -sz / 2, sz, sz);
         ctx.restore();
 
-        if (c.slowTimer > 0) {
+        // Ice Cube Freeze Overlay OR Frost Chill Ring
+        if (c.freezeTimer > 0) {
+          ctx.fillStyle = 'rgba(125, 211, 252, 0.42)';
+          ctx.strokeStyle = '#E0F2FE';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.roundRect(-c.r * 1.05, -c.r * 1.15, c.r * 2.1, c.r * 2.1, 6);
+          ctx.fill();
+          ctx.stroke();
+        } else if (c.slowTimer > 0) {
           ctx.strokeStyle = '#7DD3FC';
           ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
           ctx.lineWidth = 2;
@@ -1010,10 +1241,11 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         }
         ctx.restore();
 
-        const bw = c.kind === 'dragon' ? 48 : 28;
+        // Crisp HP Bar + Armor Shield Icon on Armored Orcs
+        const bw = c.kind === 'dragon' ? 50 : 30;
         const pct = Math.max(0, c.hp / c.maxHp);
-        const barY = c.y - (c.kind === 'dragon' ? 34 : 24);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+        const barY = c.y - (c.kind === 'dragon' ? 36 : 25);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
         ctx.beginPath();
         ctx.roundRect(c.x - bw / 2, barY, bw, 5, 3);
         ctx.fill();
@@ -1021,12 +1253,32 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         ctx.beginPath();
         ctx.roundRect(c.x - bw / 2, barY, bw * pct, 5, 3);
         ctx.fill();
+        if (c.armor >= 0.3) {
+          ctx.fillStyle = '#CBD5E1';
+          ctx.beginPath();
+          ctx.arc(c.x - bw / 2 - 5, barY + 2.5, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
-      // 8. Arrows & Frost Orbs
+      // 9. Projectiles (Arrows, Frost Orbs, Fiery Mortar Shells)
       for (const pr of projectiles) {
         ctx.save();
-        if (pr.kind === 'arrow') {
+        if (pr.kind === 'mortar') {
+          ctx.fillStyle = '#1C1917';
+          ctx.strokeStyle = '#FB923C';
+          ctx.shadowColor = '#F97316';
+          ctx.shadowBlur = 12;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(pr.x, pr.y, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#FEF08A';
+          ctx.beginPath();
+          ctx.arc(pr.x - 2, pr.y - 2, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (pr.kind === 'arrow') {
           const ang = Math.atan2(pr.vy, pr.vx);
           ctx.translate(pr.x, pr.y);
           ctx.rotate(ang);
@@ -1056,7 +1308,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         ctx.restore();
       }
 
-      // 9. Forked Chain Lightning Bolts
+      // 10. Forked Chain Lightning Bolts
       for (const arc of arcs) {
         const a = Math.max(0, arc.life / arc.maxLife);
         ctx.save();
@@ -1077,18 +1329,16 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         ctx.restore();
       }
 
-      // 10. Blazing Falling Meteors!
+      // 11. Blazing Falling Meteors
       for (const m of meteors) {
         const mx = m.startX + (m.targetX - m.startX) * Math.min(1, m.progress);
         const my = m.startY + (m.targetY - m.startY) * Math.min(1, m.progress);
-        // Target impact ring on ground
         ctx.save();
-        ctx.strokeStyle = 'rgba(251, 146, 60, 0.85)';
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.88)';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.arc(m.targetX, m.targetY, 18 + (1 - m.progress) * 42, 0, Math.PI * 2);
+        ctx.arc(m.targetX, m.targetY, 18 + (1 - m.progress) * 44, 0, Math.PI * 2);
         ctx.stroke();
-        // Fiery meteor fireball
         ctx.globalCompositeOperation = 'lighter';
         const fg = ctx.createRadialGradient(mx, my, 3, mx, my, 24);
         fg.addColorStop(0, '#FFFFFF');
@@ -1102,40 +1352,55 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         ctx.restore();
       }
 
-      // Meteor Aim Mode Border Glow
+      // 12. Ambient Floating Fireflies / Volcanic Embers
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const m of ambientMotes) {
+        const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(ts / 420 + m.phase));
+        ctx.fillStyle = map.theme === 'volcano' ? `rgba(251, 146, 60, ${tw * 0.72})` : `rgba(254, 240, 138, ${tw * 0.55})`;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
       if (meteorAimRef.current) {
         ctx.save();
         ctx.strokeStyle = `rgba(251, 146, 60, ${0.55 + 0.35 * Math.sin(ts / 120)})`;
         ctx.lineWidth = 5;
-        ctx.strokeRect(3, 3, W - 6, H - 6);
+        ctx.strokeRect(3, 3, MAP_W - 6, MAP_H - 6);
         ctx.restore();
       }
 
       juice.renderWorld(ctx);
 
-      if (dragonBanner > 0) {
-        const alpha = Math.min(1, dragonBanner) * (0.65 + 0.35 * Math.sin(ts / 80));
+      // Wave / Boss Tactical Announcement Banner
+      if (waveBanner.life > 0) {
+        const alpha = Math.min(1, waveBanner.life * 1.4);
         ctx.save();
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = 'rgba(153, 27, 27, 0.88)';
-        ctx.fillRect(0, H * 0.38 - 24, W, 48);
-        ctx.strokeStyle = '#FACC15';
+        ctx.fillStyle = waveBanner.isBoss ? 'rgba(153, 27, 27, 0.9)' : 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(0, MAP_H * 0.36 - 30, MAP_W, 60);
+        ctx.strokeStyle = waveBanner.isBoss ? '#FACC15' : '#A855F7';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(0, H * 0.38 - 24);
-        ctx.lineTo(W, H * 0.38 - 24);
-        ctx.moveTo(0, H * 0.38 + 24);
-        ctx.lineTo(W, H * 0.38 + 24);
+        ctx.moveTo(0, MAP_H * 0.36 - 30);
+        ctx.lineTo(MAP_W, MAP_H * 0.36 - 30);
+        ctx.moveTo(0, MAP_H * 0.36 + 30);
+        ctx.lineTo(MAP_W, MAP_H * 0.36 + 30);
         ctx.stroke();
-        ctx.font = '900 17px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
+        ctx.font = '900 15.5px system-ui, sans-serif';
         ctx.fillStyle = '#FEF08A';
-        ctx.fillText(`🐉 DRACHEN-BOSS · WELLE ${wave}!`, W / 2, H * 0.38);
+        ctx.fillText(waveBanner.text, MAP_W / 2, MAP_H * 0.36 - 9);
+        ctx.font = '700 11.5px system-ui, sans-serif';
+        ctx.fillStyle = '#E2E8F0';
+        ctx.fillText(waveBanner.sub, MAP_W / 2, MAP_H * 0.36 + 13);
         ctx.restore();
       }
 
-      juice.renderScreenFlash(ctx, W, H);
+      juice.renderScreenFlash(ctx, MAP_W, MAP_H);
       ctx.restore();
     };
 
@@ -1145,17 +1410,157 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
       cancelAnimationFrame(rafId);
       canvas.removeEventListener('pointerdown', onCanvasClick);
     };
-  }, []);
+  }, [started, mapId, diffId]);
+
+  /* =========================================================================
+   * PRE-GAME MAP & DIFFICULTY SELECTOR
+   * ========================================================================= */
+  if (!started) {
+    return (
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '430px',
+          margin: '0 auto',
+          padding: '1.2rem',
+          borderRadius: '26px',
+          background: 'linear-gradient(155deg, #17153B 0%, #312E81 52%, #4C1D95 100%)',
+          border: '2px solid rgba(167, 139, 250, 0.55)',
+          boxShadow: '0 18px 40px rgba(15, 23, 42, 0.5)',
+          color: '#FFFFFF',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '0.85rem',
+        }}
+      >
+        <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.25rem' }}>
+          <img
+            src="/vocab-game/word-throne.png"
+            alt=""
+            style={{ width: '58px', height: '58px', objectFit: 'contain', filter: 'drop-shadow(0 6px 14px rgba(250,204,21,0.5))' }}
+          />
+          <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.08em', color: '#FEF08A' }}>
+            THRON-VERTEIDIGER DELUXE
+          </div>
+          <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 900 }}>Schlachtfeld & Schwierigkeit wählen</h3>
+        </div>
+
+        {/* Map Selector */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+          <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.06em', color: '#C4B5FD', textTransform: 'uppercase' }}>
+            1. Schlachtfeld
+          </div>
+          {(['emerald', 'volcano'] as const).map(id => {
+            const m = THRONE_MAPS[id];
+            const active = mapId === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setMapId(id)}
+                style={{
+                  padding: '0.75rem 0.9rem',
+                  borderRadius: '16px',
+                  border: active ? `2px solid ${m.badgeColor}` : '1.5px solid rgba(255,255,255,0.16)',
+                  background: active ? 'rgba(15, 23, 42, 0.78)' : 'rgba(15, 23, 42, 0.4)',
+                  color: '#FFFFFF',
+                  textAlign: 'left',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.7rem',
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                <span style={{ fontSize: '26px' }}>{m.emoji}</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: '13.5px', fontWeight: 900 }}>{m.name}</div>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#CBD5E1' }}>{m.subtitle}</div>
+                </div>
+                {active && (
+                  <span style={{ padding: '2px 8px', borderRadius: 99, background: m.badgeColor, color: '#0F172A', fontSize: '10.5px', fontWeight: 900 }}>
+                    AKTIV
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Difficulty Selector */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+          <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.06em', color: '#C4B5FD', textTransform: 'uppercase' }}>
+            2. Schwierigkeitsgrad (12 Wellen + Endlos-Modus)
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem' }}>
+            {(['normal', 'hard', 'nightmare'] as const).map(id => {
+              const d = DIFFICULTIES[id];
+              const active = diffId === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setDiffId(id)}
+                  style={{
+                    padding: '0.6rem 0.4rem',
+                    borderRadius: '14px',
+                    border: active ? `2px solid ${d.color}` : '1.5px solid rgba(255,255,255,0.15)',
+                    background: active ? 'rgba(15, 23, 42, 0.85)' : 'rgba(15, 23, 42, 0.4)',
+                    color: '#FFFFFF',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '3px',
+                    textAlign: 'center',
+                  }}
+                >
+                  <span style={{ fontSize: '20px' }}>{d.emoji}</span>
+                  <span style={{ fontSize: '12px', fontWeight: 900, color: active ? d.color : '#FFFFFF' }}>{d.name}</span>
+                  <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#CBD5E1', lineHeight: 1.2 }}>{d.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setStarted(true)}
+          style={{
+            height: '48px',
+            borderRadius: '16px',
+            border: '1px solid rgba(255,255,255,0.35)',
+            background: 'linear-gradient(180deg, #34D399, #10B981)',
+            color: '#022C22',
+            fontSize: '15px',
+            fontWeight: 900,
+            fontFamily: 'inherit',
+            cursor: 'pointer',
+            boxShadow: '0 5px 0 #047857',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.45rem',
+          }}
+        >
+          <Play size={17} fill="currentColor" /> SCHLACHT STARTEN!
+        </button>
+      </div>
+    );
+  }
 
   const activeTower =
     selectedSpot !== null ? hud.towersSnapshot.find(t => t.spotIdx === selectedSpot) || null : null;
   const upgradeCost = activeTower
-    ? Math.round(TOWER_META[activeTower.type].cost * (activeTower.level === 1 ? 0.9 : 1.35))
+    ? Math.round(TOWER_META[activeTower.type].cost * (activeTower.level === 1 ? 0.95 : 1.4))
     : 0;
   const meteorReady = hud.meteorCdSec <= 0;
+  const iceNovaReady = hud.iceNovaCdSec <= 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', alignItems: 'center', width: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.48rem', alignItems: 'center', width: '100%' }}>
       {/* Top Defense HUD */}
       <div
         style={{
@@ -1165,7 +1570,7 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: '0.35rem',
-          padding: '0.5rem 0.75rem',
+          padding: '0.48rem 0.75rem',
           borderRadius: '16px',
           background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(46, 16, 101, 0.9))',
           border: '1.5px solid rgba(168, 85, 247, 0.5)',
@@ -1175,8 +1580,10 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         }}
       >
         <span style={{ color: '#FEF08A', fontVariantNumeric: 'tabular-nums' }}>🪙 {hud.gold}</span>
-        <span style={{ color: '#FDA4AF' }}>👑 {hud.hp}/10</span>
-        <span style={{ color: '#C4B5FD' }}>Welle {hud.wave}/{MAX_WAVES}</span>
+        <span style={{ color: '#FDA4AF' }}>👑 {hud.hp}/{hud.maxHp}</span>
+        <span style={{ color: hud.endless ? '#FB923C' : '#C4B5FD' }}>
+          {hud.endless ? `🔥 Welle ${hud.wave}` : `Welle ${hud.wave}/${CAMPAIGN_WAVES}`}
+        </span>
         <div style={{ display: 'flex', gap: '0.25rem' }}>
           <button
             type="button"
@@ -1218,13 +1625,13 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         </div>
       </div>
 
-      {/* Canvas */}
+      {/* Canvas Stage */}
       <div style={{ position: 'relative', width: '100%', maxWidth: '420px' }}>
         <canvas
           ref={canvasRef}
           style={{
             width: '100%',
-            aspectRatio: `${W} / ${H}`,
+            aspectRatio: `${MAP_W} / ${MAP_H}`,
             borderRadius: '20px',
             border: meteorAim ? '2.5px solid #FB923C' : '2px solid rgba(168, 85, 247, 0.55)',
             boxShadow: meteorAim ? '0 0 28px rgba(251, 146, 60, 0.55)' : '0 18px 40px rgba(15, 23, 42, 0.55)',
@@ -1234,7 +1641,8 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
             cursor: meteorAim ? 'crosshair' : 'pointer',
           }}
         />
-        {hud.nextWaveIn > 0 && (
+
+        {hud.nextWaveIn > 0 && !victoryPrompt && (
           <button
             type="button"
             onClick={() => actionsRef.current?.sendNextWave()}
@@ -1258,10 +1666,87 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
               boxShadow: '0 4px 12px rgba(245, 158, 11, 0.45)',
             }}
           >
-            <FastForward size={13} /> Welle starten (+15 🪙)
+            <FastForward size={13} /> Welle {hud.wave + 1} starten (+18 🪙)
           </button>
         )}
-        {paused && (
+
+        {/* Wave 12 Victory Choice: Claim Win OR Enter Endless Mode! */}
+        {victoryPrompt && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: '20px',
+              background: 'rgba(15, 23, 42, 0.86)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: '330px',
+                padding: '1.2rem',
+                borderRadius: '22px',
+                background: 'linear-gradient(155deg, #1E1B4B, #4C1D95)',
+                border: '2px solid #FACC15',
+                color: '#FFFFFF',
+                textAlign: 'center',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.7rem',
+              }}
+            >
+              <div style={{ fontSize: '11px', fontWeight: 900, color: '#FEF08A', letterSpacing: '0.07em' }}>
+                <Crown size={14} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                ALLE 12 WELLEN BESIEGT!
+              </div>
+              <div style={{ fontSize: '1.25rem', fontWeight: 900 }}>Der Wort-Thron ist sicher!</div>
+              <div style={{ fontSize: '12px', color: '#CBD5E1', fontWeight: 700 }}>
+                Du kannst jetzt deinen Sieg einlösen oder im brutalen Endlos-Modus (Welle 13+) auf Mega-Highscore weiterspielen!
+              </div>
+              <button
+                type="button"
+                onClick={() => actionsRef.current?.continueEndless()}
+                style={{
+                  height: '44px',
+                  borderRadius: '14px',
+                  border: 'none',
+                  background: 'linear-gradient(180deg, #FB923C, #DC2626)',
+                  color: '#FFFFFF',
+                  fontSize: '13.5px',
+                  fontWeight: 900,
+                  fontFamily: 'inherit',
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 0 #7F1D1D',
+                }}
+              >
+                🔥 ENDLOS-MODUS (Welle 13+ · +90 🪙)
+              </button>
+              <button
+                type="button"
+                onClick={() => actionsRef.current?.claimVictory()}
+                style={{
+                  height: '42px',
+                  borderRadius: '14px',
+                  border: '1.5px solid #6EE7B7',
+                  background: 'linear-gradient(180deg, #34D399, #10B981)',
+                  color: '#022C22',
+                  fontSize: '13px',
+                  fontWeight: 900,
+                  fontFamily: 'inherit',
+                  cursor: 'pointer',
+                }}
+              >
+                🏆 Sieg sichern ({victoryPrompt.score.toLocaleString('de-DE')} Pkt.)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {paused && !victoryPrompt && (
           <div
             style={{
               position: 'absolute',
@@ -1298,54 +1783,76 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         )}
       </div>
 
-      {/* Active Hero Ability: Meteor Strike */}
-      <button
-        type="button"
-        disabled={!meteorReady}
-        onClick={() => {
-          setSelectedSpot(null);
-          setMeteorAim(v => !v);
-        }}
-        style={{
-          width: '100%',
-          maxWidth: '420px',
-          height: '40px',
-          borderRadius: '14px',
-          border: meteorAim
-            ? '2px solid #FEF08A'
-            : meteorReady
-              ? '1.5px solid rgba(251, 146, 60, 0.7)'
-              : '1px solid rgba(255,255,255,0.14)',
-          background: meteorAim
-            ? 'linear-gradient(180deg, #FB923C, #DC2626)'
-            : meteorReady
-              ? 'linear-gradient(180deg, rgba(249, 115, 22, 0.35), rgba(185, 28, 28, 0.45))'
-              : 'rgba(15, 23, 42, 0.78)',
-          color: meteorReady ? '#FEF08A' : '#94A3B8',
-          fontSize: '12.5px',
-          fontWeight: 900,
-          fontFamily: 'inherit',
-          cursor: meteorReady ? 'pointer' : 'default',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: '0.4rem',
-        }}
-      >
-        <Flame size={15} />
-        {meteorAim
-          ? '🎯 Tippe jetzt auf die Straße für den Meteor-Einschlag! (Abbrechen)'
-          : meteorReady
-            ? '☄️ METEOR-SCHLAG BEREIT! (Tippen & Ziel wählen)'
-            : `☄️ Meteor lädt nach… ${hud.meteorCdSec}s`}
-      </button>
+      {/* 2 Active Hero Spells: Meteor Strike & Map-Wide Ice Nova */}
+      <div style={{ width: '100%', maxWidth: '420px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.4rem' }}>
+        <button
+          type="button"
+          disabled={!meteorReady}
+          onClick={() => {
+            setSelectedSpot(null);
+            setMeteorAim(v => !v);
+          }}
+          style={{
+            height: '38px',
+            borderRadius: '13px',
+            border: meteorAim
+              ? '2px solid #FEF08A'
+              : meteorReady
+                ? '1.5px solid rgba(251, 146, 60, 0.75)'
+                : '1px solid rgba(255,255,255,0.14)',
+            background: meteorAim
+              ? 'linear-gradient(180deg, #FB923C, #DC2626)'
+              : meteorReady
+                ? 'linear-gradient(180deg, rgba(249, 115, 22, 0.35), rgba(185, 28, 28, 0.45))'
+                : 'rgba(15, 23, 42, 0.78)',
+            color: meteorReady ? '#FEF08A' : '#94A3B8',
+            fontSize: '12px',
+            fontWeight: 900,
+            fontFamily: 'inherit',
+            cursor: meteorReady ? 'pointer' : 'default',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <Flame size={14} />
+          {meteorAim ? '🎯 Ziel tippen!' : meteorReady ? '☄️ Meteor bereit' : `☄️ ${hud.meteorCdSec}s`}
+        </button>
 
-      {/* Contextual Build / Upgrade Bar with 3D Tower Art */}
+        <button
+          type="button"
+          disabled={!iceNovaReady}
+          onClick={() => actionsRef.current?.castIceNova()}
+          style={{
+            height: '38px',
+            borderRadius: '13px',
+            border: iceNovaReady ? '1.5px solid rgba(56, 189, 248, 0.75)' : '1px solid rgba(255,255,255,0.14)',
+            background: iceNovaReady
+              ? 'linear-gradient(180deg, rgba(14, 165, 233, 0.35), rgba(29, 78, 216, 0.45))'
+              : 'rgba(15, 23, 42, 0.78)',
+            color: iceNovaReady ? '#E0F2FE' : '#94A3B8',
+            fontSize: '12px',
+            fontWeight: 900,
+            fontFamily: 'inherit',
+            cursor: iceNovaReady ? 'pointer' : 'default',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <Snowflake size={14} />
+          {iceNovaReady ? '❄️ Eis-Nova bereit' : `❄️ ${hud.iceNovaCdSec}s`}
+        </button>
+      </div>
+
+      {/* Contextual Build (4 Towers!) / Upgrade / Priority Bar */}
       <div
         style={{
           width: '100%',
           maxWidth: '420px',
-          padding: '0.65rem 0.75rem',
+          padding: '0.6rem 0.7rem',
           borderRadius: '18px',
           background: 'linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 27, 75, 0.9))',
           border: '1.5px solid rgba(167, 139, 250, 0.42)',
@@ -1353,51 +1860,32 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
         }}
       >
         {selectedSpot === null ? (
-          <div style={{ textAlign: 'center', fontSize: '12px', fontWeight: 800, color: '#C4B5FD' }}>
-            Tippe auf ein <strong style={{ color: '#FEF08A' }}>+ Feld</strong> zum Bauen oder auf einen Turm zum Upgraden!
+          <div style={{ textAlign: 'center', fontSize: '11.5px', fontWeight: 800, color: '#C4B5FD' }}>
+            {hud.nextWaveHint ? (
+              <span>Nächste Welle: <strong style={{ color: '#FEF08A' }}>{hud.nextWaveHint}</strong></span>
+            ) : (
+              <span>Tippe auf ein <strong style={{ color: '#FEF08A' }}>+ Feld</strong> zum Bauen oder auf einen Turm zum Upgraden!</span>
+            )}
           </div>
         ) : activeTower ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <div style={{ fontSize: '12.5px', fontWeight: 900, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <img src={TOWER_META[activeTower.type].imgSrc} alt="" style={{ width: '28px', height: '28px', objectFit: 'contain' }} />
-              {TOWER_META[activeTower.type].name}-Turm · Stufe {activeTower.level}/3
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <div style={{ fontSize: '12px', fontWeight: 900, display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              <img src={TOWER_META[activeTower.type].imgSrc} alt="" style={{ width: '26px', height: '26px', objectFit: 'contain' }} />
+              {TOWER_META[activeTower.type].name} Lv.{activeTower.level}
             </div>
-            <div style={{ display: 'flex', gap: '0.4rem' }}>
-              {activeTower.level < 3 && (
-                <button
-                  type="button"
-                  disabled={hud.gold < upgradeCost}
-                  onClick={() => actionsRef.current?.upgrade(selectedSpot)}
-                  style={{
-                    height: '36px',
-                    padding: '0 0.8rem',
-                    borderRadius: '12px',
-                    border: 'none',
-                    background: hud.gold >= upgradeCost ? 'linear-gradient(180deg, #34D399, #059669)' : 'rgba(255,255,255,0.1)',
-                    color: hud.gold >= upgradeCost ? '#022C22' : '#94A3B8',
-                    fontSize: '12px',
-                    fontWeight: 900,
-                    fontFamily: 'inherit',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '0.3rem',
-                    cursor: hud.gold >= upgradeCost ? 'pointer' : 'default',
-                  }}
-                >
-                  <TrendingUp size={14} /> Upgrade ({upgradeCost} 🪙)
-                </button>
-              )}
+            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={() => actionsRef.current?.sell(selectedSpot)}
+                onClick={() => actionsRef.current?.togglePriority(selectedSpot)}
+                title="Ziel-Priorität umschalten"
                 style={{
-                  height: '36px',
-                  padding: '0 0.7rem',
-                  borderRadius: '12px',
-                  border: '1px solid rgba(251,113,133,0.45)',
-                  background: 'rgba(225,29,72,0.22)',
-                  color: '#FDA4AF',
-                  fontSize: '12px',
+                  height: '34px',
+                  padding: '0 0.6rem',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(167,139,250,0.45)',
+                  background: 'rgba(139, 92, 246, 0.22)',
+                  color: '#E9D5FF',
+                  fontSize: '11px',
                   fontWeight: 900,
                   fontFamily: 'inherit',
                   display: 'inline-flex',
@@ -1406,13 +1894,58 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
                   cursor: 'pointer',
                 }}
               >
-                <Trash2 size={13} /> +{Math.round(activeTower.totalSpent * 0.7)} 🪙
+                <Crosshair size={12} /> {activeTower.priority === 'first' ? 'Erster' : 'Stärkster'}
+              </button>
+              {activeTower.level < 3 && (
+                <button
+                  type="button"
+                  disabled={hud.gold < upgradeCost}
+                  onClick={() => actionsRef.current?.upgrade(selectedSpot)}
+                  style={{
+                    height: '34px',
+                    padding: '0 0.7rem',
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: hud.gold >= upgradeCost ? 'linear-gradient(180deg, #34D399, #059669)' : 'rgba(255,255,255,0.1)',
+                    color: hud.gold >= upgradeCost ? '#022C22' : '#94A3B8',
+                    fontSize: '11.5px',
+                    fontWeight: 900,
+                    fontFamily: 'inherit',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.25rem',
+                    cursor: hud.gold >= upgradeCost ? 'pointer' : 'default',
+                  }}
+                >
+                  <TrendingUp size={13} /> {upgradeCost} 🪙
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => actionsRef.current?.sell(selectedSpot)}
+                style={{
+                  height: '34px',
+                  padding: '0 0.6rem',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(251,113,133,0.45)',
+                  background: 'rgba(225,29,72,0.22)',
+                  color: '#FDA4AF',
+                  fontSize: '11.5px',
+                  fontWeight: 900,
+                  fontFamily: 'inherit',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.22rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <Trash2 size={12} /> +{Math.round(activeTower.totalSpent * 0.72)}
               </button>
             </div>
           </div>
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.45rem' }}>
-            {(['arrow', 'ice', 'bolt'] as const).map(type => {
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.38rem' }}>
+            {(['arrow', 'ice', 'mortar', 'bolt'] as const).map(type => {
               const meta = TOWER_META[type];
               const canBuy = hud.gold >= meta.cost;
               return (
@@ -1422,8 +1955,8 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
                   disabled={!canBuy}
                   onClick={() => actionsRef.current?.build(selectedSpot, type)}
                   style={{
-                    padding: '0.45rem 0.35rem',
-                    borderRadius: '14px',
+                    padding: '0.42rem 0.25rem',
+                    borderRadius: '13px',
                     border: canBuy ? `1.5px solid ${meta.color}` : '1px solid rgba(255,255,255,0.12)',
                     background: canBuy ? 'rgba(30, 27, 75, 0.92)' : 'rgba(255,255,255,0.05)',
                     color: canBuy ? '#FFFFFF' : '#64748B',
@@ -1439,15 +1972,14 @@ export const ThroneDefenderGame: React.FC<ThroneDefenderGameProps> = ({ onFinish
                     src={meta.imgSrc}
                     alt={meta.name}
                     style={{
-                      width: '34px',
-                      height: '34px',
+                      width: '30px',
+                      height: '30px',
                       objectFit: 'contain',
-                      opacity: canBuy ? 1 : 0.45,
+                      opacity: canBuy ? 1 : 0.42,
                     }}
                   />
-                  <span style={{ fontSize: '11.5px', fontWeight: 900 }}>{meta.name}</span>
-                  <span style={{ fontSize: '10px', opacity: 0.78 }}>{meta.desc}</span>
-                  <span style={{ fontSize: '10.5px', fontWeight: 800, color: canBuy ? '#FEF08A' : '#64748B' }}>{meta.cost} 🪙</span>
+                  <span style={{ fontSize: '11px', fontWeight: 900 }}>{meta.name}</span>
+                  <span style={{ fontSize: '10px', fontWeight: 800, color: canBuy ? '#FEF08A' : '#64748B' }}>{meta.cost} 🪙</span>
                 </button>
               );
             })}

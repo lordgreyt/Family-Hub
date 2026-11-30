@@ -62,12 +62,12 @@ export const ARCADE_GAMES: ArcadeGameMeta[] = [
   {
     id: 'defender',
     title: 'Thron-Verteidiger',
-    subtitle: '3D-Pfeil-, Eis- & Blitz-Türme + Meteor-Zauber gegen 12 Drachen-Wellen!',
+    subtitle: '2 Fantasy-Karten, 4 Türme, 2 Zauber, Heiler- & Panzer-Gegner + Endlos-Modus!',
     badge: 'STRATEGIE',
     imgSrc: '/vocab-game/arcade-tower.png',
     accent: '#A855F7',
     gradient: 'linear-gradient(150deg, #17153B 0%, #3B0764 55%, #6D28D9 100%)',
-    controlsHint: 'Bauplatz antippen → 3D-Turm bauen · Meteor-Button für Flächenschlag',
+    controlsHint: 'Bauplatz antippen → 4 Türme · Meteor & Eis-Nova für Notfälle',
   },
   {
     id: 'snake',

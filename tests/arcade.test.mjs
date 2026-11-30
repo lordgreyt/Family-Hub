@@ -15,6 +15,12 @@ import {
   normalizeArcadeStore,
   recordArcadeScoreInStore,
 } from '../src/components/Arcade/arcadeTypes.ts';
+import {
+  DIFFICULTIES,
+  THRONE_MAPS,
+  buildSmoothPath,
+  getWaveSpec,
+} from '../src/components/Arcade/games/throneMaps.ts';
 
 test('arcadeRoundCost defaults to 3 and clamps cleanly to 0..50', () => {
   assert.equal(DEFAULT_GAMIFICATION_SETTINGS.arcadeRoundCost, 3);
@@ -174,4 +180,24 @@ test('arcade store tracks all 5 games, personal bests, family records, and sorte
   // Normalization handles corrupt/null data safely
   const safe = normalizeArcadeStore(null);
   assert.deepEqual(getArcadeLeaderboard(safe, 'snake'), []);
+});
+
+test('Throne Defender maps, difficulties, smooth path, 12 hard waves & endless waves work cleanly', () => {
+  assert.ok(THRONE_MAPS.emerald.buildSpots.length >= 10);
+  assert.ok(THRONE_MAPS.volcano.buildSpots.length >= 10);
+  assert.equal(THRONE_MAPS.emerald.bridges.length, 4);
+  assert.equal(THRONE_MAPS.volcano.bridges.length, 4);
+  assert.ok(DIFFICULTIES.nightmare.hpMult > DIFFICULTIES.hard.hpMult);
+  assert.ok(DIFFICULTIES.hard.hpMult > DIFFICULTIES.normal.hpMult);
+
+  const smooth = buildSmoothPath(THRONE_MAPS.emerald.rawWaypoints);
+  assert.ok(smooth.length > THRONE_MAPS.emerald.rawWaypoints.length * 3);
+
+  // Wave 12 finale has 3 dragons; Endless wave 15 scales beyond 12 cleanly
+  const w12 = getWaveSpec(12);
+  assert.equal(w12.isBossWave, true);
+  assert.equal(w12.queue.filter(k => k === 'dragon').length, 3);
+  const w15 = getWaveSpec(15);
+  assert.equal(w15.isBossWave, true);
+  assert.ok(w15.queue.length >= 25);
 });
