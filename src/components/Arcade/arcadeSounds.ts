@@ -195,6 +195,17 @@ export function sfxShieldBreak() {
   playTone(620, 0.18, 'triangle', 0.11, 210, 0.06);
 }
 
+export function sfxKnightHorn() {
+  playTone(293.66, 0.13, 'sawtooth', 0.08, undefined, 0);
+  playTone(440, 0.14, 'triangle', 0.14, undefined, 0.08);
+  playTone(587.33, 0.24, 'triangle', 0.16, undefined, 0.17);
+}
+
+export function sfxSwordSlash() {
+  playTone(920, 0.055, 'sawtooth', 0.05, 340, 0);
+  playTone(1380, 0.045, 'triangle', 0.045, 760, 0.015);
+}
+
 /* ==================== SUBTLE CHILL-ARCADE SYNTH MUSIC ENGINE ==================== */
 
 interface MusicTheme {

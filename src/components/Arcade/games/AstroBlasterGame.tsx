@@ -31,6 +31,9 @@ interface Bullet {
   vx: number;
   vy: number;
   fromEnemy?: boolean;
+  homing?: boolean;
+  damage?: number;
+  grazed?: boolean;
   color: string;
   coreColor: string;
   r: number;
@@ -45,9 +48,13 @@ interface Enemy {
   r: number;
   hp: number;
   maxHp: number;
-  kind: 'meteor' | 'mini_meteor' | 'scout' | 'shooter' | 'boss';
+  shieldHp?: number;
+  squadId?: number;
+  kind: 'meteor' | 'mini_meteor' | 'scout' | 'shooter' | 'interceptor' | 'boss';
   age: number;
   shootTimer: number;
+  dashState?: 'approach' | 'lock' | 'dash';
+  dashTimer?: number;
   beamState?: 'idle' | 'charge' | 'fire';
   beamTimer?: number;
   rot: number;
@@ -61,7 +68,7 @@ interface PowerUp {
   y: number;
   vy: number;
   age: number;
-  kind: 'triple' | 'shield' | 'magnet' | 'slow' | 'drone' | 'heal' | 'gem';
+  kind: 'triple' | 'shield' | 'magnet' | 'slow' | 'drone' | 'missile' | 'heal' | 'gem';
 }
 
 const W = 400;
@@ -93,6 +100,8 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
     novaPct: 0,
     shield: false,
     tripleSec: 0,
+    hyperSec: 0,
+    missileSec: 0,
     magnetSec: 0,
     slowSec: 0,
     droneSec: 0,
@@ -150,6 +159,9 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
       invuln: 0,
       shield: false,
       tripleTimer: 0,
+      hyperTimer: 0,
+      missileTimer: 0,
+      missileCd: 0,
       magnetTimer: 0,
       slowTimer: 0,
       droneTimer: 0,
@@ -162,6 +174,8 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
     const bullets: Bullet[] = [];
     const enemies: Enemy[] = [];
     const powerUps: PowerUp[] = [];
+    const squadRemaining = new Map<number, number>();
+    let nextSquadId = 1;
 
     let score = 0;
     let wave = 1;
@@ -211,15 +225,64 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
     const spawnEnemy = () => {
       if (bossActive) return;
       const roll = Math.random();
-      const speedScale = 1 + (wave - 1) * 0.08;
-      if (roll < 0.44) {
+      const speedScale = 1 + (wave - 1) * 0.085;
+      // Coordinated V-Formation Squad (wiping all grants +250 STAFFEL-BONUS!)
+      if (wave >= 2 && roll < 0.14) {
+        const sid = nextSquadId++;
+        const cx = 85 + Math.random() * (W - 170);
+        const count = wave >= 4 ? 5 : 3;
+        squadRemaining.set(sid, count);
+        const hp = 2 + Math.floor(wave / 4);
+        for (let k = 0; k < count; k += 1) {
+          const offset = k - (count - 1) / 2;
+          enemies.push({
+            x: Math.max(26, Math.min(W - 26, cx + offset * 34)),
+            y: -30 - Math.abs(offset) * 26,
+            vx: 0,
+            vy: (102 + wave * 4) * speedScale * 0.92,
+            r: 18,
+            hp,
+            maxHp: hp,
+            squadId: sid,
+            kind: 'scout',
+            age: 0,
+            shootTimer: 99,
+            rot: 0,
+            rotSpeed: 0,
+            hitFlash: 0,
+          });
+        }
+        return;
+      }
+      // Laser-Lock Kamikaze Interceptor (wave 2+)
+      if (wave >= 2 && roll < 0.27) {
+        enemies.push({
+          x: 42 + Math.random() * (W - 84),
+          y: -32,
+          vx: 0,
+          vy: 120,
+          r: 19,
+          hp: 2 + Math.floor(wave / 5),
+          maxHp: 2 + Math.floor(wave / 5),
+          kind: 'interceptor',
+          dashState: 'approach',
+          dashTimer: 0.7,
+          age: 0,
+          shootTimer: 99,
+          rot: 0,
+          rotSpeed: 0,
+          hitFlash: 0,
+        });
+        return;
+      }
+      if (roll < 0.56) {
         const r = 18 + Math.random() * 12;
         const hp = r > 23 ? 3 : 2;
         enemies.push({
           x: 30 + Math.random() * (W - 60),
           y: -36,
           vx: (Math.random() - 0.5) * 44,
-          vy: (74 + Math.random() * 52) * speedScale,
+          vy: (76 + Math.random() * 52) * speedScale,
           r,
           hp,
           maxHp: hp,
@@ -230,7 +293,7 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           rotSpeed: (Math.random() - 0.5) * 3.1,
           hitFlash: 0,
         });
-      } else if (roll < 0.77) {
+      } else if (roll < 0.8) {
         const hp = 2 + Math.floor(wave / 4);
         enemies.push({
           x: 42 + Math.random() * (W - 84),
@@ -249,6 +312,7 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
         });
       } else {
         const hp = 3 + Math.floor(wave / 3);
+        const shieldHp = wave >= 2 ? 2 : 0;
         enemies.push({
           x: 46 + Math.random() * (W - 92),
           y: -34,
@@ -257,6 +321,7 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           r: 22,
           hp,
           maxHp: hp,
+          shieldHp,
           kind: 'shooter',
           age: 0,
           shootTimer: 1.05 + Math.random() * 0.75,
@@ -269,11 +334,11 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
 
     const maybeDropLoot = (x: number, y: number, guaranteedPower = false) => {
       const r = Math.random();
-      if (guaranteedPower || r < 0.19) {
+      if (guaranteedPower || r < 0.21) {
         const pool: Array<PowerUp['kind']> =
           player.lives < 3
-            ? ['triple', 'shield', 'magnet', 'slow', 'drone', 'heal']
-            : ['triple', 'shield', 'magnet', 'slow', 'drone'];
+            ? ['triple', 'missile', 'shield', 'magnet', 'slow', 'drone', 'heal']
+            : ['triple', 'missile', 'shield', 'magnet', 'slow', 'drone'];
         powerUps.push({ x, y, vy: 86, age: 0, kind: pool[Math.floor(Math.random() * pool.length)] });
       } else if (r < 0.64) {
         powerUps.push({ x, y, vy: 94, age: 0, kind: 'gem' });
@@ -440,6 +505,8 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
       if (!frozen) {
         if (player.invuln > 0) player.invuln = Math.max(0, player.invuln - dt);
         if (player.tripleTimer > 0) player.tripleTimer = Math.max(0, player.tripleTimer - dt);
+        if (player.hyperTimer > 0) player.hyperTimer = Math.max(0, player.hyperTimer - dt);
+        if (player.missileTimer > 0) player.missileTimer = Math.max(0, player.missileTimer - dt);
         if (player.magnetTimer > 0) player.magnetTimer = Math.max(0, player.magnetTimer - dt);
         if (player.slowTimer > 0) player.slowTimer = Math.max(0, player.slowTimer - dt);
         if (player.droneTimer > 0) player.droneTimer = Math.max(0, player.droneTimer - dt);
@@ -481,19 +548,57 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           });
         }
 
-        // Auto-fire lasers
+        // Auto-fire lasers (2-Way -> 3-Way -> 5-Way HYPER-SALVE!)
         player.fireCd -= dt;
         if (player.fireCd <= 0) {
-          player.fireCd = player.tripleTimer > 0 ? 0.145 : 0.175;
+          player.fireCd = player.hyperTimer > 0 ? 0.13 : player.tripleTimer > 0 ? 0.145 : 0.175;
           player.muzzleFlash = 0.06;
           sfxLaser();
-          if (player.tripleTimer > 0) {
+          if (player.hyperTimer > 0) {
+            bullets.push({ x: player.x, y: player.y - 28, vx: 0, vy: -630, color: '#FACC15', coreColor: '#FFFFFF', r: 5, len: 22 });
+            bullets.push({ x: player.x - 13, y: player.y - 20, vx: -72, vy: -595, color: '#F97316', coreColor: '#FEF08A', r: 4.2, len: 18 });
+            bullets.push({ x: player.x + 13, y: player.y - 20, vx: 72, vy: -595, color: '#F97316', coreColor: '#FEF08A', r: 4.2, len: 18 });
+            bullets.push({ x: player.x - 20, y: player.y - 12, vx: -165, vy: -540, color: '#38BDF8', coreColor: '#E0F2FE', r: 3.8, len: 16 });
+            bullets.push({ x: player.x + 20, y: player.y - 12, vx: 165, vy: -540, color: '#38BDF8', coreColor: '#E0F2FE', r: 3.8, len: 16 });
+          } else if (player.tripleTimer > 0) {
             bullets.push({ x: player.x, y: player.y - 26, vx: 0, vy: -600, color: '#FACC15', coreColor: '#FFFFFF', r: 4.5, len: 20 });
             bullets.push({ x: player.x - 14, y: player.y - 18, vx: -105, vy: -565, color: '#38BDF8', coreColor: '#E0F2FE', r: 4, len: 17 });
             bullets.push({ x: player.x + 14, y: player.y - 18, vx: 105, vy: -565, color: '#38BDF8', coreColor: '#E0F2FE', r: 4, len: 17 });
           } else {
             bullets.push({ x: player.x - 11, y: player.y - 20, vx: 0, vy: -575, color: '#38BDF8', coreColor: '#FFFFFF', r: 3.8, len: 18 });
             bullets.push({ x: player.x + 11, y: player.y - 20, vx: 0, vy: -575, color: '#38BDF8', coreColor: '#FFFFFF', r: 3.8, len: 18 });
+          }
+        }
+
+        // Homing Plasma Missiles auto-launch!
+        if (player.missileTimer > 0) {
+          player.missileCd -= dt;
+          if (player.missileCd <= 0 && enemies.length > 0) {
+            player.missileCd = 0.62;
+            bullets.push({
+              x: player.x - 18,
+              y: player.y - 4,
+              vx: -135,
+              vy: -260,
+              homing: true,
+              damage: 3,
+              color: '#FB923C',
+              coreColor: '#FEF08A',
+              r: 5.5,
+              len: 16,
+            });
+            bullets.push({
+              x: player.x + 18,
+              y: player.y - 4,
+              vx: 135,
+              vy: -260,
+              homing: true,
+              damage: 3,
+              color: '#FB923C',
+              coreColor: '#FEF08A',
+              r: 5.5,
+              len: 16,
+            });
           }
         }
 
@@ -540,9 +645,38 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           spawnTimer = Math.max(0.32, 0.94 - wave * 0.055);
         }
 
-        // Bullets
+        // Bullets (including Homing Missiles & Near-Miss Graze Bonus!)
         for (let i = bullets.length - 1; i >= 0; i -= 1) {
           const b = bullets[i];
+          if (b.homing && !b.fromEnemy && enemies.length > 0) {
+            let nearest: Enemy | null = null;
+            let bestD = Infinity;
+            for (const en of enemies) {
+              const d = Math.hypot(en.x - b.x, en.y - b.y);
+              if (d < bestD) {
+                bestD = d;
+                nearest = en;
+              }
+            }
+            if (nearest) {
+              const desiredVx = ((nearest.x - b.x) / (bestD || 1)) * 470;
+              const desiredVy = ((nearest.y - b.y) / (bestD || 1)) * 470;
+              b.vx += (desiredVx - b.vx) * Math.min(1, dt * 8.5);
+              b.vy += (desiredVy - b.vy) * Math.min(1, dt * 8.5);
+              if (Math.random() < 0.65) {
+                juice.emitOne({
+                  x: b.x,
+                  y: b.y,
+                  vx: -b.vx * 0.08,
+                  vy: -b.vy * 0.08,
+                  life: 0.22,
+                  color: '#FB923C',
+                  size: 3,
+                  shape: 'smoke',
+                });
+              }
+            }
+          }
           const mult = b.fromEnemy ? eDt : dt;
           b.x += b.vx * mult;
           b.y += b.vy * mult;
@@ -553,9 +687,16 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           if (b.fromEnemy) {
             const dx = b.x - player.x;
             const dy = b.y - player.y;
-            if (dx * dx + dy * dy < (b.r + player.r - 5) ** 2) {
+            const dSq = dx * dx + dy * dy;
+            if (dSq < (b.r + player.r - 5) ** 2) {
               bullets.splice(i, 1);
               damagePlayer();
+            } else if (!b.grazed && player.invuln <= 0 && dSq < (b.r + player.r + 19) ** 2) {
+              b.grazed = true;
+              score += 25;
+              novaCharge = Math.min(100, novaCharge + 7);
+              juice.burst((b.x + player.x) / 2, (b.y + player.y) / 2, '#7DD3FC', { count: 6, speed: 120, size: 2.2 });
+              juice.addPopup(player.x, player.y - 30, '⚡ KNAPP! +25', '#7DD3FC', 11, 0.55);
             }
           }
         }
@@ -627,8 +768,26 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
               }
             }
             bossHpPct = Math.max(0, Math.round((e.hp / e.maxHp) * 100));
+          } else if (e.kind === 'interceptor') {
+            if (e.dashState === 'approach') {
+              e.y += e.vy * eDt;
+              if (e.y >= 115) {
+                e.dashState = 'lock';
+                e.dashTimer = 0.65;
+              }
+            } else if (e.dashState === 'lock') {
+              e.x += (player.x - e.x) * Math.min(1, eDt * 5.2);
+              e.dashTimer = (e.dashTimer ?? 0.6) - eDt;
+              if (e.dashTimer <= 0) {
+                e.dashState = 'dash';
+                e.vy = 455;
+                sfxLaser();
+              }
+            } else {
+              e.y += e.vy * eDt;
+            }
           } else if (e.kind === 'scout') {
-            e.x += Math.sin(e.age * 3.8) * 126 * eDt;
+            e.x += Math.sin(e.age * 3.8) * (e.squadId ? 68 : 126) * eDt;
             e.x = Math.max(24, Math.min(W - 24, e.x));
             e.y += e.vy * eDt;
           } else if (e.kind === 'shooter') {
@@ -674,7 +833,7 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
             continue;
           }
 
-          // Player bullets vs Enemy
+          // Player bullets vs Enemy (Cruiser Shield + Homing Missile damage!)
           let destroyed = false;
           for (let j = bullets.length - 1; j >= 0; j -= 1) {
             const b = bullets[j];
@@ -683,9 +842,23 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
             const dy = b.y - e.y;
             if (dx * dx + dy * dy < (b.r + e.r) ** 2) {
               bullets.splice(j, 1);
-              e.hp -= 1;
+              let dmgLeft = b.damage || 1;
+              if (e.shieldHp && e.shieldHp > 0) {
+                const absorbed = Math.min(e.shieldHp, dmgLeft);
+                e.shieldHp -= absorbed;
+                dmgLeft -= absorbed;
+                juice.burst(b.x, b.y, '#38BDF8', { count: 10, speed: 155, shape: 'shard', secondaryColor: '#BAE6FD' });
+                if (e.shieldHp === 0) {
+                  sfxShieldBreak();
+                  juice.addWave(e.x, e.y, e.r * 2, '#38BDF8', 0.3, 3);
+                  juice.addPopup(e.x, e.y - 16, 'SCHILD GEBROCHEN!', '#7DD3FC', 11, 0.7);
+                }
+              }
+              if (dmgLeft > 0) {
+                e.hp -= dmgLeft;
+              }
               e.hitFlash = 0.08;
-              juice.burst(b.x, b.y, '#7DD3FC', { count: 5, speed: 110, size: 2.2, life: 0.25 });
+              juice.burst(b.x, b.y, b.homing ? '#FB923C' : '#7DD3FC', { count: b.homing ? 12 : 5, speed: b.homing ? 165 : 110, size: 2.5, life: 0.28 });
               if (e.hp <= 0) {
                 destroyed = true;
                 break;
@@ -699,6 +872,20 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
             combo = comboTimer > 0 ? Math.min(5, combo + 1) : 1;
             comboTimer = 2.7;
             novaCharge = Math.min(100, novaCharge + (e.kind === 'boss' ? 40 : e.kind === 'mini_meteor' ? 5 : 10));
+
+            if (e.squadId) {
+              const rem = (squadRemaining.get(e.squadId) || 1) - 1;
+              if (rem <= 0) {
+                squadRemaining.delete(e.squadId);
+                score += 250;
+                novaCharge = Math.min(100, novaCharge + 15);
+                sfxLevelUp();
+                juice.addWave(e.x, e.y, 95, '#FACC15', 0.45, 4);
+                juice.addPopup(e.x, e.y - 24, '🌟 STAFFEL-BONUS +250!', '#FEF08A', 15, 1.15);
+              } else {
+                squadRemaining.set(e.squadId, rem);
+              }
+            }
 
             if (e.kind === 'boss') {
               bossActive = false;
@@ -748,7 +935,16 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
                   });
                 }
               }
-              const basePts = e.kind === 'shooter' ? 65 : e.kind === 'scout' ? 45 : e.kind === 'mini_meteor' ? 18 : 28;
+              const basePts =
+                e.kind === 'shooter'
+                  ? 75
+                  : e.kind === 'interceptor'
+                    ? 85
+                    : e.kind === 'scout'
+                      ? 45
+                      : e.kind === 'mini_meteor'
+                        ? 18
+                        : 28;
               const pts = Math.round(basePts * (1 + (combo - 1) * 0.25));
               score += pts;
               if (e.kind !== 'mini_meteor') waveKills += 1;
@@ -820,8 +1016,18 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
               sfxPowerup();
               juice.addWave(player.x, player.y, 60, '#FACC15', 0.35, 3);
               if (p.kind === 'triple') {
-                player.tripleTimer = 10;
-                juice.addPopup(p.x, p.y, '⚡ DREIFACH-LASER!', '#FDE047', 14);
+                if (player.tripleTimer > 0) {
+                  player.hyperTimer = 7.5;
+                  player.tripleTimer = 10;
+                  juice.addWave(player.x, player.y, 90, '#F97316', 0.45, 5);
+                  juice.addPopup(p.x, p.y, '🔥 5× HYPER-SALVE!', '#FEF08A', 16);
+                } else {
+                  player.tripleTimer = 10;
+                  juice.addPopup(p.x, p.y, '⚡ DREIFACH-LASER!', '#FDE047', 14);
+                }
+              } else if (p.kind === 'missile') {
+                player.missileTimer = 11;
+                juice.addPopup(p.x, p.y, '🚀 LENKRAKETEN!', '#FDBA74', 15);
               } else if (p.kind === 'shield') {
                 player.shield = true;
                 juice.addPopup(p.x, p.y, '🛡️ ENERGIESCHILD!', '#38BDF8', 14);
@@ -855,6 +1061,8 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
             novaPct: Math.round(novaCharge),
             shield: player.shield,
             tripleSec: Math.ceil(player.tripleTimer),
+            hyperSec: Math.ceil(player.hyperTimer),
+            missileSec: Math.ceil(player.missileTimer),
             magnetSec: Math.ceil(player.magnetTimer),
             slowSec: Math.ceil(player.slowTimer),
             droneSec: Math.ceil(player.droneTimer),
@@ -977,21 +1185,35 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           const meta =
             p.kind === 'triple'
               ? { color: '#FACC15', label: '3×' }
-              : p.kind === 'shield'
-                ? { color: '#38BDF8', label: '🛡️' }
-                : p.kind === 'magnet'
-                  ? { color: '#EC4899', label: '🧲' }
-                  : p.kind === 'drone'
-                    ? { color: '#34D399', label: '🤖' }
-                    : p.kind === 'heal'
-                      ? { color: '#FB7185', label: '+♥' }
-                      : { color: '#67E8F9', label: '❄' };
+              : p.kind === 'missile'
+                ? { color: '#FB923C', label: '🚀' }
+                : p.kind === 'shield'
+                  ? { color: '#38BDF8', label: '🛡️' }
+                  : p.kind === 'magnet'
+                    ? { color: '#EC4899', label: '🧲' }
+                    : p.kind === 'drone'
+                      ? { color: '#34D399', label: '🤖' }
+                      : p.kind === 'heal'
+                        ? { color: '#FB7185', label: '+♥' }
+                        : { color: '#67E8F9', label: '❄' };
           drawPowerOrb(ctx, p.x, p.y, 15, meta.color, meta.label, ts);
         }
       }
 
-      // Boss Telegraphed Mega-Beam!
+      // Boss Telegraphed Mega-Beam & Interceptor Crimson Laser Sightline!
       for (const e of enemies) {
+        if (e.kind === 'interceptor' && e.dashState === 'lock') {
+          const blink = 0.4 + 0.5 * Math.sin(ts / 45);
+          ctx.save();
+          ctx.strokeStyle = `rgba(244, 63, 94, ${blink})`;
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          ctx.moveTo(e.x, e.y + 18);
+          ctx.lineTo(e.x, H);
+          ctx.stroke();
+          ctx.restore();
+        }
         if (e.kind !== 'boss') continue;
         if (e.beamState === 'charge') {
           const blink = 0.35 + 0.5 * Math.sin(ts / 55);
@@ -1074,6 +1296,25 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           ctx.fill();
           const sz = e.r * 2.55;
           if (isSpriteReady(scoutImg)) ctx.drawImage(scoutImg, -sz / 2, -sz / 2, sz, sz);
+        } else if (e.kind === 'interceptor') {
+          const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, e.r * 1.6);
+          glow.addColorStop(0, e.dashState === 'dash' ? 'rgba(251, 146, 60, 0.7)' : 'rgba(244, 63, 94, 0.5)');
+          glow.addColorStop(1, 'rgba(244, 63, 94, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(0, 0, e.r * 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = e.dashState === 'dash' ? '#FB923C' : '#F43F5E';
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(0, 20);
+          ctx.lineTo(15, -12);
+          ctx.lineTo(0, -5);
+          ctx.lineTo(-15, -12);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
         } else if (e.kind === 'shooter') {
           const pulse = 0.55 + 0.45 * Math.sin(e.age * 9);
           const aura = ctx.createRadialGradient(0, 0, 6, 0, 0, e.r * 1.65);
@@ -1091,6 +1332,15 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
           ctx.beginPath();
           ctx.arc(0, 6, 4.5, 0, Math.PI * 2);
           ctx.fill();
+          if (e.shieldHp && e.shieldHp > 0) {
+            ctx.strokeStyle = '#38BDF8';
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.arc(0, 0, e.r + 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
         } else if (e.kind === 'boss') {
           const pulse = 1 + Math.sin(ts / 140) * 0.08;
           const aura = ctx.createRadialGradient(0, 0, 14, 0, 0, e.r * 1.65 * pulse);
@@ -1292,7 +1542,7 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
       </div>
 
       {/* Boss HP or Active Power-Ups Bar */}
-      {(hud.bossHpPct > 0 || hud.tripleSec > 0 || hud.magnetSec > 0 || hud.slowSec > 0 || hud.droneSec > 0) && (
+      {(hud.bossHpPct > 0 || hud.tripleSec > 0 || hud.hyperSec > 0 || hud.missileSec > 0 || hud.magnetSec > 0 || hud.slowSec > 0 || hud.droneSec > 0) && (
         <div style={{ width: '100%', maxWidth: '420px', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
           {hud.bossHpPct > 0 && (
             <div style={{ padding: '0.38rem 0.68rem', borderRadius: '12px', background: 'rgba(159, 18, 57, 0.42)', border: '1.5px solid #FB7185' }}>
@@ -1306,7 +1556,12 @@ export const AstroBlasterGame: React.FC<AstroBlasterGameProps> = ({ onFinish }) 
             </div>
           )}
           <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-            {hud.tripleSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(250,204,21,0.24)', border: '1px solid rgba(250,204,21,0.5)', color: '#FEF08A', fontSize: '11px', fontWeight: 900 }}>⚡ Dreifach {hud.tripleSec}s</span>}
+            {hud.hyperSec > 0 ? (
+              <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(249,115,22,0.3)', border: '1px solid rgba(251,146,60,0.75)', color: '#FEF08A', fontSize: '11px', fontWeight: 900 }}>🔥 5× Hyper {hud.hyperSec}s</span>
+            ) : hud.tripleSec > 0 ? (
+              <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(250,204,21,0.24)', border: '1px solid rgba(250,204,21,0.5)', color: '#FEF08A', fontSize: '11px', fontWeight: 900 }}>⚡ Dreifach {hud.tripleSec}s</span>
+            ) : null}
+            {hud.missileSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(251,146,60,0.26)', border: '1px solid rgba(251,146,60,0.6)', color: '#FDBA74', fontSize: '11px', fontWeight: 900 }}>🚀 Raketen {hud.missileSec}s</span>}
             {hud.droneSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(52,211,153,0.24)', border: '1px solid rgba(52,211,153,0.5)', color: '#A7F3D0', fontSize: '11px', fontWeight: 900 }}>🤖 Drohnen {hud.droneSec}s</span>}
             {hud.magnetSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(236,72,153,0.24)', border: '1px solid rgba(236,72,153,0.5)', color: '#F9A8D4', fontSize: '11px', fontWeight: 900 }}>🧲 Magnet {hud.magnetSec}s</span>}
             {hud.slowSec > 0 && <span style={{ padding: '2px 9px', borderRadius: 99, background: 'rgba(56,189,248,0.24)', border: '1px solid rgba(56,189,248,0.5)', color: '#BAE6FD', fontSize: '11px', fontWeight: 900 }}>❄️ Zeitlupe {hud.slowSec}s</span>}

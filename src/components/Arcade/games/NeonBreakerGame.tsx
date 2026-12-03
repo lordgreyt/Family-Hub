@@ -25,7 +25,7 @@ interface Brick {
   h: number;
   hp: number;
   maxHp: number;
-  kind: 'normal' | 'armor' | 'bomb' | 'gold';
+  kind: 'normal' | 'armor' | 'bomb' | 'gold' | 'prism';
   color: string;
   darkColor: string;
   hitFlash: number;
@@ -58,6 +58,12 @@ interface LaserShot {
   vy: number;
 }
 
+interface BossBolt {
+  x: number;
+  y: number;
+  vy: number;
+}
+
 const W = 400;
 const H = 600;
 const COLS = 8;
@@ -72,18 +78,18 @@ const PALETTE: Array<{ main: string; dark: string }> = [
 ];
 
 const LEVEL_MAPS: string[][] = [
-  ['11111111', '11G11G11', '111BB111', '11111111', '.111111.', '..1111..'],
-  ['.11..11.', '11111111', '11G22G11', '.11BB11.', '..1111..', '...11...'],
-  ['1.1111.1', '111GG111', '211BB112', '11111111', '1.2222.1', '........'],
-  ['...11...', '..1GG1..', '.12BB21.', '12211221', '.111111.', '..1..1..'],
-  ['22222222', '1G1111G1', '11B11B11', '11122111', '11111111', '.11..11.'],
-  ['12121212', '21G11G12', '121BB121', '21211212', '12111121', '........'],
-  ['..2222..', '.21GG12.', '21B22B12', '21111112', '.211112.', '..2..2..'],
-  ['11.22.11', '1G1BB1G1', '22111122', '112GG211', '.111111.', '..1111..'],
-  ['22111122', '2G2BB2G2', '11222211', '1B1111B1', '221GG122', '........'],
-  ['.222222.', '2G1BB1G2', '21222212', '2B1GG1B2', '.221122.', '..1111..'],
-  ['2B2222B2', '22G11G22', '112BB211', '221GG122', '12211221', '.211112.'],
-  ['222GG222', '2B2222B2', '22G22G22', '2B2BB2B2', '222GG222', '11111111'],
+  ['11111111', '11G11G11', '111BB111', '11P11P11', '.111111.', '..1111..'],
+  ['.11..11.', '111P1111', '11G22G11', '.11BB11.', '..1111..', '...11...'],
+  ['1.1111.1', '111GG111', '21PBBP12', '11111111', '1.2222.1', '........'],
+  ['...11...', '..1GG1..', '.12BB21.', '12P11P21', '.111111.', '..1..1..'],
+  ['22222222', '1G1PP1G1', '11B11B11', '11122111', '11111111', '.11..11.'],
+  ['12121212', '21G11G12', '12PBBP21', '21211212', '12111121', '........'],
+  ['..2222..', '.21GG12.', '21B22B12', '2P1111P2', '.211112.', '..2..2..'],
+  ['11.22.11', '1G1BB1G1', '221PP122', '112GG211', '.111111.', '..1111..'],
+  ['22111122', '2G2BB2G2', '11222211', '1B1PP1B1', '221GG122', '........'],
+  ['.222222.', '2G1BB1G2', '212PP212', '2B1GG1B2', '.221122.', '..1111..'],
+  ['2B2222B2', '22G11G22', '1P2BB2P1', '221GG122', '12211221', '.211112.'],
+  ['222GG222', '2B2PP2B2', '22G22G22', '2B2BB2B2', '222GG222', '11111111'],
 ];
 
 export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) => {
@@ -136,6 +142,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
       h: 16,
       recoil: 0,
       wideTimer: 0,
+      shrinkTimer: 0,
       fireTimer: 0,
       laserTimer: 0,
       netTimer: 0,
@@ -143,20 +150,33 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
       laserCd: 0,
     };
 
-    // Moving deflector bumper on boss levels (4, 8, 12...)
+    // Moving deflector bumper + Neon Boss-Core on boss levels (4, 8, 12...)
     const bumper = {
       active: false,
       x: W / 2,
-      y: 286,
+      y: 292,
       w: 88,
       h: 11,
       vx: 105,
+    };
+
+    const bossCore = {
+      active: false,
+      x: W / 2,
+      y: 44,
+      r: 20,
+      vx: 85,
+      hp: 0,
+      maxHp: 12,
+      shootCd: 2.2,
+      hitFlash: 0,
     };
 
     let bricks: Brick[] = [];
     let balls: Ball[] = [];
     const drops: Drop[] = [];
     const lasers: LaserShot[] = [];
+    const bossBolts: BossBolt[] = [];
 
     let score = 0;
     let level = 1;
@@ -215,14 +235,15 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
         for (let c = 0; c < COLS; c += 1) {
           const ch = rowStr[c] || '.';
           if (ch === '.') continue;
-          const kind: Brick['kind'] = ch === '2' ? 'armor' : ch === 'B' ? 'bomb' : ch === 'G' ? 'gold' : 'normal';
+          const kind: Brick['kind'] =
+            ch === '2' ? 'armor' : ch === 'B' ? 'bomb' : ch === 'G' ? 'gold' : ch === 'P' ? 'prism' : 'normal';
           const hp = kind === 'armor' ? (lvl >= 6 ? 3 : 2) : 1;
           const pal = PALETTE[(rIdx + c + lvl) % PALETTE.length];
           bricks.push({
             col: c,
             row: rIdx,
             x: padX + c * (bw + gap),
-            y: 66 + rIdx * (bh + gap),
+            y: 78 + rIdx * (bh + gap),
             w: bw,
             h: bh,
             hp,
@@ -233,17 +254,21 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
                 ? '#F43F5E'
                 : kind === 'gold'
                   ? '#FACC15'
-                  : kind === 'armor'
-                    ? '#94A3B8'
-                    : pal.main,
+                  : kind === 'prism'
+                    ? '#22D3EE'
+                    : kind === 'armor'
+                      ? '#94A3B8'
+                      : pal.main,
             darkColor:
               kind === 'bomb'
                 ? '#881337'
                 : kind === 'gold'
                   ? '#92400E'
-                  : kind === 'armor'
-                    ? '#334155'
-                    : pal.dark,
+                  : kind === 'prism'
+                    ? '#7E22CE'
+                    : kind === 'armor'
+                      ? '#334155'
+                      : pal.dark,
             hitFlash: 0,
             spawnDelay: rIdx * 0.055 + c * 0.015,
             spawnAnim: 0,
@@ -252,6 +277,12 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
       });
       bumper.active = lvl % 4 === 0;
       bumper.x = W / 2;
+      bossCore.active = lvl % 4 === 0;
+      bossCore.x = W / 2;
+      bossCore.maxHp = 8 + lvl * 2;
+      bossCore.hp = bossCore.maxHp;
+      bossCore.shootCd = 2.0;
+      bossBolts.length = 0;
       balls = [];
       combo = 0;
       spawnBall(paddle.x, paddle.y - 18, launchAngle(), true);
@@ -259,7 +290,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
         juice.addPopup(
           W / 2,
           H * 0.48,
-          bumper.active ? `⚡ BOSS-LEVEL ${lvl}!` : `✨ LEVEL ${lvl}!`,
+          bumper.active ? `⚡ BOSS-KERN LEVEL ${lvl}!` : `✨ LEVEL ${lvl}!`,
           '#FEF08A',
           20,
           1.3
@@ -274,23 +305,39 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
       bricks.splice(idx, 1);
       bricksBroken += 1;
       combo += 1;
+      const overchargeMult = combo >= 10 ? 1.5 : 1;
       const mult = Math.min(4, 1 + Math.floor(combo / 4));
-      const basePts = b.kind === 'gold' ? 95 : b.kind === 'bomb' ? 80 : b.kind === 'armor' ? 65 : 30;
-      const pts = basePts * mult;
+      const basePts =
+        b.kind === 'gold' ? 95 : b.kind === 'prism' ? 110 : b.kind === 'bomb' ? 80 : b.kind === 'armor' ? 65 : 30;
+      const pts = Math.round(basePts * mult * overchargeMult);
       score += pts;
 
       const cx = b.x + b.w / 2;
       const cy = b.y + b.h / 2;
 
       juice.burst(cx, cy, b.color, {
-        count: b.kind === 'bomb' ? 28 : 12,
-        speed: b.kind === 'bomb' ? 250 : 170,
-        shape: b.kind === 'gold' ? 'star' : 'shard',
+        count: b.kind === 'bomb' || b.kind === 'prism' ? 28 : 12,
+        speed: b.kind === 'bomb' ? 250 : 175,
+        shape: b.kind === 'gold' || b.kind === 'prism' ? 'star' : 'shard',
         gravity: 260,
         secondaryColor: '#FFFFFF',
       });
 
-      if (b.kind === 'bomb' && !fromExplosion) {
+      if (b.kind === 'prism' && !fromExplosion) {
+        sfxPowerup();
+        juice.addWave(cx, cy, 92, '#22D3EE', 0.4, 4);
+        juice.addPopup(cx, cy, '💎 PRISMA-SPLITTER!', '#A5F3FC', 14.5, 1.0);
+        // Destroy cross neighbors (same row +-1 or same col +-1) AND split a ball!
+        for (let k = bricks.length - 1; k >= 0; k -= 1) {
+          const nb = bricks[k];
+          if ((nb.row === b.row && Math.abs(nb.col - b.col) === 1) || (nb.col === b.col && Math.abs(nb.row - b.row) === 1)) {
+            destroyBrick(k, true);
+          }
+        }
+        if (balls.length < 5) {
+          spawnBall(cx, cy, -Math.PI / 2 + (Math.random() - 0.5) * 0.9, false);
+        }
+      } else if (b.kind === 'bomb' && !fromExplosion) {
         sfxExplosion(true);
         juice.addHitStop(0.05);
         juice.addShake(12);
@@ -377,6 +424,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
 
       if (!frozen) {
         if (paddle.wideTimer > 0) paddle.wideTimer = Math.max(0, paddle.wideTimer - dt);
+        if (paddle.shrinkTimer > 0) paddle.shrinkTimer = Math.max(0, paddle.shrinkTimer - dt);
         if (paddle.fireTimer > 0) paddle.fireTimer = Math.max(0, paddle.fireTimer - dt);
         if (paddle.laserTimer > 0) paddle.laserTimer = Math.max(0, paddle.laserTimer - dt);
         if (paddle.netTimer > 0) paddle.netTimer = Math.max(0, paddle.netTimer - dt);
@@ -386,18 +434,46 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
         if (wallFlashR > 0) wallFlashR = Math.max(0, wallFlashR - dt * 4);
         if (wallFlashT > 0) wallFlashT = Math.max(0, wallFlashT - dt * 4);
 
-        const targetW = paddle.wideTimer > 0 ? 136 : paddle.baseW;
+        const targetW = paddle.wideTimer > 0 ? 136 : paddle.shrinkTimer > 0 ? 64 : paddle.baseW;
         paddle.w += (targetW - paddle.w) * Math.min(1, dt * 11);
 
         if (keys.left) paddle.x -= 435 * dt;
         if (keys.right) paddle.x += 435 * dt;
         paddle.x = Math.max(paddle.w / 2 + 8, Math.min(W - paddle.w / 2 - 8, paddle.x));
 
-        // Patrolling bumper on boss levels
+        // Patrolling bumper & Neon Boss-Core on boss levels (4, 8, 12...)
         if (bumper.active) {
           bumper.x += bumper.vx * dt;
           if (bumper.x - bumper.w / 2 < 16 || bumper.x + bumper.w / 2 > W - 16) {
             bumper.vx *= -1;
+          }
+        }
+        if (bossCore.active && bossCore.hp > 0) {
+          if (bossCore.hitFlash > 0) bossCore.hitFlash = Math.max(0, bossCore.hitFlash - dt);
+          bossCore.x += bossCore.vx * dt;
+          if (bossCore.x < 46 || bossCore.x > W - 46) bossCore.vx *= -1;
+          bossCore.shootCd -= dt;
+          if (bossCore.shootCd <= 0) {
+            bossCore.shootCd = Math.max(1.35, 2.35 - level * 0.08);
+            bossBolts.push({ x: bossCore.x, y: bossCore.y + bossCore.r, vy: 215 });
+          }
+        }
+        for (let i = bossBolts.length - 1; i >= 0; i -= 1) {
+          const bb = bossBolts[i];
+          bb.y += bb.vy * dt;
+          if (bb.y > H + 16) {
+            bossBolts.splice(i, 1);
+            continue;
+          }
+          if (Math.abs(bb.x - paddle.x) < paddle.w / 2 + 6 && Math.abs(bb.y - paddle.y) < 16) {
+            bossBolts.splice(i, 1);
+            if (paddle.netTimer <= 0) {
+              paddle.shrinkTimer = 4.2;
+              sfxHit();
+              juice.addShake(6);
+              juice.burst(bb.x, paddle.y, '#F43F5E', { count: 14, speed: 150, shape: 'shard' });
+              juice.addPopup(paddle.x, paddle.y - 24, '⚡ SCHRUMPF-BOLZEN!', '#FDA4AF', 12.5);
+            }
           }
         }
 
@@ -434,6 +510,23 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
           l.y += l.vy * dt;
           if (l.y < -12) {
             lasers.splice(i, 1);
+            continue;
+          }
+          if (bossCore.active && bossCore.hp > 0 && Math.hypot(l.x - bossCore.x, l.y - bossCore.y) <= bossCore.r + 4) {
+            lasers.splice(i, 1);
+            bossCore.hp -= 1;
+            bossCore.hitFlash = 0.12;
+            score += 40;
+            juice.burst(l.x, l.y, '#FACC15', { count: 6, speed: 120, size: 2.2 });
+            if (bossCore.hp <= 0) {
+              bossCore.active = false;
+              score += 800;
+              sfxExplosion(true);
+              juice.addHitStop(0.06);
+              juice.addShake(15);
+              juice.addWave(bossCore.x, bossCore.y, 150, '#FACC15', 0.55, 6);
+              juice.addPopup(bossCore.x, bossCore.y + 12, '💥 BOSS-KERN ZERSTÖRT! +800!', '#FEF08A', 16, 1.3);
+            }
             continue;
           }
           for (let j = bricks.length - 1; j >= 0; j -= 1) {
@@ -533,6 +626,41 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
               ball.y = paddle.y - paddle.h / 2 - ball.r - 1;
               sfxBounce(1.2);
               juice.burst(ball.x, paddle.y - paddle.h / 2, '#38BDF8', { count: 8, speed: 120, size: 2.5 });
+            }
+          }
+
+          // Boss-Core Ball Collision!
+          if (bossCore.active && bossCore.hp > 0) {
+            const bdx = ball.x - bossCore.x;
+            const bdy = ball.y - bossCore.y;
+            const bdist = Math.hypot(bdx, bdy);
+            if (bdist <= ball.r + bossCore.r) {
+              const nx = bdx / (bdist || 1);
+              const ny = bdy / (bdist || 1);
+              const spd = Math.hypot(ball.vx, ball.vy);
+              ball.vx = nx * spd;
+              ball.vy = ny * spd;
+              ball.x = bossCore.x + nx * (ball.r + bossCore.r + 2);
+              ball.y = bossCore.y + ny * (ball.r + bossCore.r + 2);
+              bossCore.hp -= paddle.fireTimer > 0 ? 3 : 1;
+              bossCore.hitFlash = 0.14;
+              score += 75;
+              sfxBounce(1.45);
+              juice.addShake(4.5);
+              juice.burst(ball.x, ball.y, '#F43F5E', { count: 12, speed: 165, shape: 'star' });
+              if (bossCore.hp <= 0) {
+                bossCore.active = false;
+                score += 800;
+                sfxExplosion(true);
+                juice.addHitStop(0.06);
+                juice.addShake(15);
+                juice.addFlash('#FACC15', 0.34);
+                juice.addWave(bossCore.x, bossCore.y, 150, '#FACC15', 0.55, 6);
+                juice.burst(bossCore.x, bossCore.y, '#FACC15', { count: 38, speed: 260, shape: 'star', secondaryColor: '#EC4899' });
+                juice.addPopup(bossCore.x, bossCore.y + 12, '💥 BOSS-KERN ZERSTÖRT! +800!', '#FEF08A', 16, 1.3);
+                drops.push({ x: bossCore.x - 18, y: bossCore.y, vy: 120, kind: 'multi' });
+                drops.push({ x: bossCore.x + 18, y: bossCore.y, vy: 120, kind: 'laser' });
+              }
             }
           }
 
@@ -725,6 +853,58 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
         ctx.restore();
       }
 
+      // Boss-Core Orb & Crimson Boss Bolts on Boss Levels
+      if (bossCore.active && bossCore.hp > 0) {
+        ctx.save();
+        const hpRatio = Math.max(0, bossCore.hp / bossCore.maxHp);
+        const pulse = 1 + Math.sin(ts / 120) * 0.08;
+        const cg = ctx.createRadialGradient(bossCore.x, bossCore.y, 4, bossCore.x, bossCore.y, bossCore.r * 1.8 * pulse);
+        cg.addColorStop(0, bossCore.hitFlash > 0 ? '#FFFFFF' : '#FEF08A');
+        cg.addColorStop(0.45, '#F43F5E');
+        cg.addColorStop(1, 'rgba(244, 63, 94, 0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.arc(bossCore.x, bossCore.y, bossCore.r * 1.8 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = bossCore.hitFlash > 0 ? '#FFFFFF' : '#9F1239';
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(bossCore.x, bossCore.y, bossCore.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Circular HP Ring around Boss-Core
+        ctx.strokeStyle = '#34D399';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(bossCore.x, bossCore.y, bossCore.r + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * hpRatio);
+        ctx.stroke();
+
+        ctx.fillStyle = '#FEF08A';
+        ctx.font = '900 12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('👾', bossCore.x, bossCore.y + 1);
+        ctx.restore();
+      }
+
+      for (const bb of bossBolts) {
+        ctx.save();
+        ctx.fillStyle = '#F43F5E';
+        ctx.shadowColor = '#FB7185';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(bb.x, bb.y, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FEF08A';
+        ctx.beginPath();
+        ctx.arc(bb.x, bb.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
       // Boss-Level Patrolling Deflector Bumper
       if (bumper.active) {
         ctx.save();
@@ -806,6 +986,20 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
         } else if (b.kind === 'gold') {
           ctx.translate(cx, cy);
           drawGlossyStar(ctx, 7.5, '#FEF08A', '#FFFFFF');
+        } else if (b.kind === 'prism') {
+          ctx.translate(cx, cy);
+          ctx.rotate(ts / 350);
+          ctx.fillStyle = '#ECFEFF';
+          ctx.strokeStyle = '#F0ABFC';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(0, -8);
+          ctx.lineTo(7, 0);
+          ctx.lineTo(0, 8);
+          ctx.lineTo(-7, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
         } else if (b.kind === 'armor') {
           ctx.fillStyle = '#E2E8F0';
           for (const [rx, ry] of [
@@ -914,7 +1108,7 @@ export const NeonBreakerGame: React.FC<NeonBreakerGameProps> = ({ onFinish }) =>
 
       // Comet Balls + Aiming Guide
       for (const ball of balls) {
-        const fire = paddle.fireTimer > 0 || combo >= 12;
+        const fire = paddle.fireTimer > 0 || combo >= 10;
         if (ball.stuckToPaddle) {
           const hitPos = Math.max(-0.85, Math.min(0.85, ball.stuckOffset / (paddle.w / 2)));
           const ang = -Math.PI / 2 + hitPos * 0.85;

@@ -107,7 +107,7 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
   const boostRef = useRef(false);
   boostRef.current = boost;
 
-  const [hud, setHud] = useState({ score: 0, length: 4, combo: 1, slowSec: 0, feverSec: 0 });
+  const [hud, setHud] = useState({ score: 0, length: 4, combo: 1, slowSec: 0, magnetSec: 0, feverSec: 0, shield: false });
   const steerRef = useRef<((d: Dir) => void) | null>(null);
 
   useEffect(() => {
@@ -180,13 +180,16 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
     foods.push(randomFreeCell());
     spawnPortals();
 
-    let bonus: { x: number; y: number; kind: 'star' | 'ice'; ttl: number; maxTtl: number } | null = null;
+    let bonus: { x: number; y: number; kind: 'star' | 'ice' | 'shield' | 'magnet'; ttl: number; maxTtl: number } | null = null;
 
     let score = 0;
     let eaten = 0;
     let combo = 1;
     let comboTimer = 0;
     let slowTimer = 0;
+    let magnetTimer = 0;
+    let shieldActive = false;
+    let stepTick = 0;
     let feverTimer = 0;
     let chompAnim = 0;
     let readyCountdown = 1.25; // Brief ready beat so player can orient!
@@ -261,6 +264,7 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
           if (comboTimer <= 0) combo = 1;
         }
         if (slowTimer > 0) slowTimer = Math.max(0, slowTimer - dt);
+        if (magnetTimer > 0) magnetTimer = Math.max(0, magnetTimer - dt);
         if (feverTimer > 0) {
           feverTimer = Math.max(0, feverTimer - dt);
           if (feverTimer <= 0 && foods.length > 1) {
@@ -280,8 +284,28 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
 
         while (moveAcc >= stepDuration && !gameOver) {
           moveAcc -= stepDuration;
+          stepTick += 1;
           prevSnake = snake.map(s => ({ ...s }));
           if (dirQueue.length > 0) dir = dirQueue.shift()!;
+
+          // Magnet Pulse pulls nearby crystals toward the snake head!
+          if (magnetTimer > 0 && stepTick % 2 === 0) {
+            const hx = snake[0].x;
+            const hy = snake[0].y;
+            for (const f of foods) {
+              const dist = Math.hypot(f.x - hx, f.y - hy);
+              if (dist > 0.5 && dist <= 4.5) {
+                const stepX = f.x === hx ? 0 : f.x < hx ? 1 : -1;
+                const stepY = f.y === hy ? 0 : f.y < hy ? 1 : -1;
+                const tx = Math.max(0, Math.min(GRID - 1, f.x + stepX));
+                const ty = Math.max(0, Math.min(GRID - 1, f.y + stepY));
+                if (!wallSet.has(`${tx},${ty}`) && !foods.some(o => o !== f && o.x === tx && o.y === ty)) {
+                  f.x = tx;
+                  f.y = ty;
+                }
+              }
+            }
+          }
 
           let nx = snake[0].x + dir.x;
           let ny = snake[0].y + dir.y;
@@ -290,10 +314,21 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
             nx = (nx + GRID) % GRID;
             ny = (ny + GRID) % GRID;
           } else if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) {
-            gameOver = true;
-            sfxGameOver();
-            finishRef.current(score, `${cfg.name} · Länge ${snake.length} · ${eaten} Kristalle`);
-            return;
+            if (shieldActive) {
+              shieldActive = false;
+              nx = (nx + GRID) % GRID;
+              ny = (ny + GRID) % GRID;
+              if (snake.length > 5) snake.splice(-3);
+              sfxPowerup();
+              juice.addShake(8);
+              juice.addWave(nx * CELL + CELL / 2, ny * CELL + CELL / 2, 56, '#38BDF8', 0.4, 4);
+              juice.addPopup(SIZE / 2, SIZE * 0.45, '🛡️ SCHILD GERETTET!', '#7DD3FC', 15);
+            } else {
+              gameOver = true;
+              sfxGameOver();
+              finishRef.current(score, `${cfg.name} · Länge ${snake.length} · ${eaten} Kristalle`);
+              return;
+            }
           }
 
           // Magic Portal Teleport!
@@ -324,10 +359,22 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
           }
 
           if (wallSet.has(`${nx},${ny}`) || snake.slice(0, -1).some(s => s.x === nx && s.y === ny)) {
-            gameOver = true;
-            sfxGameOver();
-            finishRef.current(score, `${cfg.name} · Länge ${snake.length} · ${eaten} Kristalle`);
-            return;
+            if (shieldActive) {
+              shieldActive = false;
+              const safe = randomFreeCell();
+              nx = safe.x;
+              ny = safe.y;
+              if (snake.length > 5) snake.splice(-3);
+              sfxPowerup();
+              juice.addShake(9);
+              juice.addWave(nx * CELL + CELL / 2, ny * CELL + CELL / 2, 62, '#38BDF8', 0.42, 4);
+              juice.addPopup(SIZE / 2, SIZE * 0.45, '🛡️ SCHILD GERETTET!', '#7DD3FC', 15);
+            } else {
+              gameOver = true;
+              sfxGameOver();
+              finishRef.current(score, `${cfg.name} · Länge ${snake.length} · ${eaten} Kristalle`);
+              return;
+            }
           }
 
           snake.unshift({ x: nx, y: ny });
@@ -365,12 +412,12 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
 
             // Trigger GOLD-RAUSCH Fever when reaching Combo ×4!
             if (combo === 4 && prevCombo < 4 && feverTimer <= 0) {
-              feverTimer = 6.5;
+              feverTimer = 7.0;
               sfxFever();
               juice.addShake(6);
               juice.addFlash('#FACC15', 0.25);
-              juice.addPopup(SIZE / 2, SIZE * 0.34, '🔥 GOLD-RAUSCH! 2× PUNKTE!', '#FEF08A', 17, 1.3);
-              while (foods.length < 3) foods.push(randomFreeCell());
+              juice.addPopup(SIZE / 2, SIZE * 0.34, '🔥 GOLD-RAUSCH! 5 KRISTALLE & 2×!', '#FEF08A', 16, 1.3);
+              while (foods.length < 5) foods.push(randomFreeCell());
             }
 
             if (cfg.hasPortals && eaten % 8 === 0) {
@@ -379,7 +426,10 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
 
             if (!bonus && eaten % 4 === 0) {
               const spot = randomFreeCell();
-              bonus = { x: spot.x, y: spot.y, kind: Math.random() < 0.72 ? 'star' : 'ice', ttl: 8, maxTtl: 8 };
+              const roll = Math.random();
+              const kind: 'star' | 'ice' | 'shield' | 'magnet' =
+                roll < 0.42 ? 'star' : roll < 0.64 ? 'ice' : roll < 0.84 && !shieldActive ? 'shield' : 'magnet';
+              bonus = { x: spot.x, y: spot.y, kind, ttl: 8.5, maxTtl: 8.5 };
             }
           } else {
             snake.pop();
@@ -395,6 +445,22 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
               juice.addWave(px, py, 58, '#FACC15', 0.4, 4);
               juice.burst(px, py, '#FACC15', { count: 22, speed: 165, shape: 'star', secondaryColor: '#FFFFFF' });
               juice.addPopup(px, py - 10, `⭐ +${bPts}!`, '#FEF08A', 15);
+            } else if (bonus.kind === 'shield') {
+              const bPts = Math.round(80 * cfg.mult);
+              shieldActive = true;
+              score += bPts;
+              sfxPowerup();
+              juice.addWave(px, py, 60, '#34D399', 0.4, 4);
+              juice.burst(px, py, '#6EE7B7', { count: 18, speed: 150, shape: 'star' });
+              juice.addPopup(px, py - 10, `🛡️ SCHUTZSCHILD +${bPts}`, '#A7F3D0', 14);
+            } else if (bonus.kind === 'magnet') {
+              const bPts = Math.round(75 * cfg.mult);
+              magnetTimer = 7.0;
+              score += bPts;
+              sfxPowerup();
+              juice.addWave(px, py, 60, '#EC4899', 0.4, 4);
+              juice.burst(px, py, '#F472B6', { count: 18, speed: 150, shape: 'star' });
+              juice.addPopup(px, py - 10, `🧲 KRISTALL-MAGNET!`, '#F9A8D4', 14);
             } else {
               const bPts = Math.round(65 * cfg.mult);
               slowTimer = 5.5;
@@ -421,7 +487,15 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
             });
           }
 
-          setHud({ score, length: snake.length, combo, slowSec: Math.ceil(slowTimer), feverSec: Math.ceil(feverTimer) });
+          setHud({
+            score,
+            length: snake.length,
+            combo,
+            slowSec: Math.ceil(slowTimer),
+            magnetSec: Math.ceil(magnetTimer),
+            feverSec: Math.ceil(feverTimer),
+            shield: shieldActive,
+          });
         }
       }
 
@@ -551,13 +625,20 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
         ctx.restore();
       }
 
-      // Timed Bonus
+      // Timed Bonus (Star, Ice, Shield, Magnet)
       if (bonus) {
         const bx = bonus.x * CELL + CELL / 2;
         const by = bonus.y * CELL + CELL / 2;
         const ratio = Math.max(0, bonus.ttl / bonus.maxTtl);
         ctx.save();
-        ctx.strokeStyle = bonus.kind === 'star' ? '#FACC15' : '#38BDF8';
+        ctx.strokeStyle =
+          bonus.kind === 'star'
+            ? '#FACC15'
+            : bonus.kind === 'shield'
+              ? '#34D399'
+              : bonus.kind === 'magnet'
+                ? '#EC4899'
+                : '#38BDF8';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.arc(bx, by, 13.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
@@ -568,6 +649,10 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
           ctx.shadowColor = '#FACC15';
           ctx.shadowBlur = 10;
           drawGlossyStar(ctx, 10);
+        } else if (bonus.kind === 'shield') {
+          drawPowerOrb(ctx, bx, by, 10, '#34D399', '🛡️', ts);
+        } else if (bonus.kind === 'magnet') {
+          drawPowerOrb(ctx, bx, by, 10, '#EC4899', '🧲', ts);
         } else {
           drawPowerOrb(ctx, bx, by, 10, '#38BDF8', '❄', ts);
         }
@@ -616,7 +701,25 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
         ctx.restore();
       }
 
-      // 3D Crystal Dragon Head + Flickering Tongue near Food!
+      // Magnet tether beams to nearby crystals
+      if (magnetTimer > 0) {
+        const headPos = pts[0];
+        ctx.save();
+        ctx.strokeStyle = 'rgba(236, 72, 153, 0.52)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 4]);
+        for (const f of foods) {
+          if (Math.hypot(f.x - snake[0].x, f.y - snake[0].y) <= 5) {
+            ctx.beginPath();
+            ctx.moveTo(headPos.x, headPos.y);
+            ctx.lineTo(f.x * CELL + CELL / 2, f.y * CELL + CELL / 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // 3D Crystal Dragon Head + Flickering Tongue + Energy Shield + Direction Arrow!
       const head = pts[0];
       const headAngle = Math.atan2(dir.y, dir.x) + Math.PI / 2;
       const chompScale = 1 + Math.sin(chompAnim * Math.PI) * 0.26;
@@ -624,7 +727,27 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
       ctx.save();
       ctx.translate(head.x, head.y);
       ctx.rotate(headAngle);
+
+      // Subtle forward aim chevron so rapid turns feel razor-sharp
+      ctx.fillStyle = 'rgba(110, 231, 183, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(0, -24);
+      ctx.lineTo(4.5, -18);
+      ctx.lineTo(-4.5, -18);
+      ctx.closePath();
+      ctx.fill();
+
       ctx.scale(chompScale, chompScale);
+
+      if (shieldActive) {
+        ctx.strokeStyle = '#6EE7B7';
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.18)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 18.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       if (nearFood || Math.sin(ts / 340) > 0.72) {
         const flick = 4 + Math.sin(ts / 45) * 2.5;
@@ -783,12 +906,13 @@ export const CrystalSnakeGame: React.FC<CrystalSnakeGameProps> = ({ onFinish }) 
         }}
       >
         <span style={{ color: '#FEF08A', fontVariantNumeric: 'tabular-nums' }}>🐍 {hud.score.toLocaleString('de-DE')}</span>
-        <span style={{ color: '#6EE7B7' }}>Länge {hud.length}</span>
+        <span style={{ color: '#6EE7B7' }}>Länge {hud.length}{hud.shield ? ' 🛡️' : ''}</span>
         {hud.feverSec > 0 ? (
           <span style={{ color: '#FACC15' }}>🔥 2× {hud.feverSec}s</span>
         ) : (
           hud.combo > 1 && <span style={{ color: '#FACC15' }}>⚡ ×{hud.combo}</span>
         )}
+        {hud.magnetSec > 0 && <span style={{ color: '#F9A8D4' }}>🧲 {hud.magnetSec}s</span>}
         {hud.slowSec > 0 && <span style={{ color: '#7DD3FC' }}>❄️ {hud.slowSec}s</span>}
         <button
           type="button"

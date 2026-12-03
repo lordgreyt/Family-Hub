@@ -30,13 +30,14 @@ interface Platform {
   x: number;
   y: number;
   w: number;
-  kind: 'normal' | 'moving' | 'fragile' | 'trampoline';
+  kind: 'normal' | 'moving' | 'fragile' | 'trampoline' | 'ice';
   vx: number;
   broken: boolean;
   bounceAnim: number;
   springStretch: number;
   hasSpring: boolean;
   hasJetpack: boolean;
+  hasMagnet: boolean;
   hasStar: boolean;
   hasDiamond: boolean;
   hasShield: boolean;
@@ -48,6 +49,7 @@ interface CloudMonster {
   vx: number;
   r: number;
   alive: boolean;
+  electric: boolean;
   phase: number;
 }
 
@@ -113,6 +115,7 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
   const finishRef = useRef(onFinish);
   finishRef.current = onFinish;
   const shootRef = useRef<(() => void) | null>(null);
+  const flapRef = useRef<(() => void) | null>(null);
 
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -122,8 +125,11 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
     score: 0,
     heightM: 0,
     stars: 0,
+    combo: 1,
     jetpackSec: 0,
+    magnetSec: 0,
     feverSec: 0,
+    flapCdSec: 0,
     shield: false,
   });
 
@@ -155,7 +161,9 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
       r: 22,
       squash: 1,
       jetpack: 0,
+      magnet: 0,
       fever: 0,
+      flapCd: 0,
       shield: false,
       invuln: 0,
       facing: 1,
@@ -179,6 +187,7 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
       springStretch: 0,
       hasSpring: false,
       hasJetpack: false,
+      hasMagnet: false,
       hasStar: false,
       hasDiamond: false,
       hasShield: false,
@@ -190,11 +199,19 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
     let bonusScore = 0;
     let starsCollected = 0;
     let starFeverCount = 0;
+    let airCombo = 1;
+    let airComboTimer = 0;
     let monstersDefeated = 0;
     let nextMilestone = 100;
     let shootingStarCd = 2.5;
     let gameOver = false;
     let hudTimer = 0;
+
+    const bumpCombo = () => {
+      airCombo = airComboTimer > 0 ? Math.min(5, airCombo + 1) : 1;
+      airComboTimer = 3.5;
+      return airCombo;
+    };
 
     const bgClouds = Array.from({ length: 12 }, (_, i) => ({
       x: Math.random() * W,
@@ -218,6 +235,18 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
     };
     shootRef.current = fireStarShot;
 
+    const triggerAirFlap = () => {
+      if (gameOver || pausedRef.current || player.flapCd > 0 || player.jetpack > 0) return;
+      player.flapCd = 9;
+      player.vy = JUMP_VY * 1.15;
+      player.squash = 1.42;
+      sfxJump(true);
+      juice.addWave(player.x, player.y + 12, 68, '#FEF08A', 0.36, 4);
+      juice.burst(player.x, player.y + 14, '#FEF08A', { count: 16, speed: 155, shape: 'star', secondaryColor: '#38BDF8' });
+      juice.addPopup(player.x, player.y - 24, '🪶 FLÜGEL-STOSS!', '#FEF08A', 13.5, 0.85);
+    };
+    flapRef.current = triggerAirFlap;
+
     const spawnRow = (y: number) => {
       const difficulty = Math.min(1, maxHeight / 6800);
       const pw = Math.max(60, 86 - difficulty * 20);
@@ -226,17 +255,20 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
       const kind: Platform['kind'] =
         roll < 0.08
           ? 'trampoline'
-          : roll < 0.22 + difficulty * 0.2
-            ? 'moving'
-            : roll < 0.32 + difficulty * 0.16
-              ? 'fragile'
-              : 'normal';
+          : maxHeight > 900 && roll < 0.16
+            ? 'ice'
+            : roll < 0.26 + difficulty * 0.2
+              ? 'moving'
+              : roll < 0.36 + difficulty * 0.16
+                ? 'fragile'
+                : 'normal';
 
       const hasJetpack = kind === 'normal' && maxHeight > 280 && Math.random() < 0.055;
-      const hasShield = !hasJetpack && kind === 'normal' && !player.shield && maxHeight > 450 && Math.random() < 0.045;
-      const hasSpring = !hasJetpack && !hasShield && kind !== 'fragile' && kind !== 'trampoline' && Math.random() < 0.14;
-      const hasDiamond = !hasJetpack && !hasShield && Math.random() < 0.09;
-      const hasStar = !hasJetpack && !hasShield && !hasDiamond && (player.fever > 0 ? Math.random() < 0.72 : Math.random() < 0.32);
+      const hasMagnet = !hasJetpack && kind === 'normal' && maxHeight > 220 && Math.random() < 0.055;
+      const hasShield = !hasJetpack && !hasMagnet && kind === 'normal' && !player.shield && maxHeight > 450 && Math.random() < 0.045;
+      const hasSpring = !hasJetpack && !hasMagnet && !hasShield && kind !== 'fragile' && kind !== 'trampoline' && Math.random() < 0.14;
+      const hasDiamond = !hasJetpack && !hasMagnet && !hasShield && Math.random() < 0.095;
+      const hasStar = !hasJetpack && !hasMagnet && !hasShield && !hasDiamond && (player.fever > 0 ? Math.random() < 0.72 : Math.random() < 0.34);
 
       platforms.push({
         x,
@@ -249,18 +281,21 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
         springStretch: 0,
         hasSpring,
         hasJetpack,
+        hasMagnet,
         hasStar,
         hasDiamond,
         hasShield,
       });
 
-      if (maxHeight > 460 && Math.random() < 0.09 + difficulty * 0.075) {
+      if (maxHeight > 420 && Math.random() < 0.095 + difficulty * 0.08) {
+        const electric = maxHeight > 2100 && Math.random() < 0.38;
         monsters.push({
           x: 42 + Math.random() * (W - 84),
           y: y - 46,
-          vx: (Math.random() < 0.5 ? -1 : 1) * (46 + difficulty * 42),
-          r: 22,
+          vx: (Math.random() < 0.5 ? -1 : 1) * (electric ? 78 + difficulty * 50 : 46 + difficulty * 42),
+          r: electric ? 24 : 22,
           alive: true,
+          electric,
           phase: Math.random() * Math.PI * 2,
         });
       }
@@ -302,6 +337,10 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
         e.preventDefault();
         fireStarShot();
       }
+      if (e.key === 'Shift' || e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        triggerAirFlap();
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
@@ -330,7 +369,13 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
       if (!frozen) {
         if (player.invuln > 0) player.invuln = Math.max(0, player.invuln - dt);
         if (player.shootCd > 0) player.shootCd = Math.max(0, player.shootCd - dt);
+        if (player.flapCd > 0) player.flapCd = Math.max(0, player.flapCd - dt);
+        if (player.magnet > 0) player.magnet = Math.max(0, player.magnet - dt);
         if (player.fever > 0) player.fever = Math.max(0, player.fever - dt);
+        if (airComboTimer > 0) {
+          airComboTimer -= dt;
+          if (airComboTimer <= 0) airCombo = 1;
+        }
 
         if (dragTargetX !== null) {
           const diff = dragTargetX - player.x;
@@ -462,14 +507,16 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
               m.alive = false;
               shots.splice(i, 1);
               monstersDefeated += 1;
-              const pts = player.fever > 0 ? 320 : 180;
+              const cMult = bumpCombo();
+              const basePts = m.electric ? 340 : 180;
+              const pts = Math.round(basePts * (player.fever > 0 ? 2 : 1) * (1 + (cMult - 1) * 0.2));
               bonusScore += pts;
               sfxExplosion(false);
               juice.addHitStop(0.04);
               juice.addShake(7);
-              juice.addWave(m.x, my, 72, '#FACC15', 0.38, 4);
-              juice.burst(m.x, my, '#FACC15', { count: 22, speed: 210, shape: 'star', secondaryColor: '#C084FC' });
-              juice.addPopup(m.x, my - 16, `⭐ TREFFER! +${pts}`, '#FEF08A', 15);
+              juice.addWave(m.x, my, 76, m.electric ? '#38BDF8' : '#FACC15', 0.38, 4);
+              juice.burst(m.x, my, m.electric ? '#38BDF8' : '#FACC15', { count: 22, speed: 210, shape: 'star', secondaryColor: '#C084FC' });
+              juice.addPopup(m.x, my - 16, cMult > 1 ? `⭐ TREFFER ×${cMult}! +${pts}` : `⭐ TREFFER! +${pts}`, '#FEF08A', 15);
               break;
             }
           }
@@ -491,16 +538,18 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
 
           const cx = p.x + p.w / 2;
           const mult = player.fever > 0 ? 2 : 1;
+          const pickupRange = player.magnet > 0 ? 185 : player.r + 17;
 
-          if (p.hasStar && Math.hypot(player.x - cx, player.y - (p.y - 26)) < player.r + 17) {
+          if (p.hasStar && Math.hypot(player.x - cx, player.y - (p.y - 26)) < pickupRange) {
             p.hasStar = false;
             starsCollected += 1;
             starFeverCount += 1;
-            const pts = 65 * mult;
+            const cMult = bumpCombo();
+            const pts = Math.round(65 * mult * (1 + (cMult - 1) * 0.18));
             bonusScore += pts;
             sfxCoin(Math.min(4, starFeverCount));
             juice.burst(cx, p.y - 26, '#FDE047', { count: 12, speed: 130, shape: 'star' });
-            juice.addPopup(cx, p.y - 34, `+${pts} ⭐`, '#FEF08A', 13);
+            juice.addPopup(cx, p.y - 34, cMult > 1 ? `+${pts} ⭐ ×${cMult}` : `+${pts} ⭐`, '#FEF08A', 13);
             if (starFeverCount >= 6 && player.fever <= 0) {
               starFeverCount = 0;
               player.fever = 6;
@@ -511,15 +560,25 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
             }
           }
 
-          if (p.hasDiamond && Math.hypot(player.x - cx, player.y - (p.y - 28)) < player.r + 18) {
+          if (p.hasDiamond && Math.hypot(player.x - cx, player.y - (p.y - 28)) < Math.max(pickupRange, player.r + 18)) {
             p.hasDiamond = false;
             starsCollected += 2;
-            const pts = 160 * mult;
+            const cMult = bumpCombo();
+            const pts = Math.round(160 * mult * (1 + (cMult - 1) * 0.2));
             bonusScore += pts;
             sfxPowerup();
             juice.addWave(cx, p.y - 28, 56, '#38BDF8', 0.35, 3);
             juice.burst(cx, p.y - 28, '#38BDF8', { count: 16, speed: 165, shape: 'shard', secondaryColor: '#BAE6FD' });
-            juice.addPopup(cx, p.y - 36, `+${pts} 💎`, '#7DD3FC', 15);
+            juice.addPopup(cx, p.y - 36, cMult > 1 ? `+${pts} 💎 ×${cMult}` : `+${pts} 💎`, '#7DD3FC', 15);
+          }
+
+          if (p.hasMagnet && Math.hypot(player.x - cx, player.y - (p.y - 22)) < player.r + 19) {
+            p.hasMagnet = false;
+            player.magnet = 8.5;
+            bonusScore += 90;
+            sfxPowerup();
+            juice.addWave(player.x, player.y, 70, '#EC4899', 0.4, 3);
+            juice.addPopup(cx, p.y - 30, '🧲 STERNEN-MAGNET!', '#F9A8D4', 14);
           }
 
           if (p.hasShield && Math.hypot(player.x - cx, player.y - (p.y - 22)) < player.r + 18) {
@@ -559,24 +618,32 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
                 player.vy = JUMP_VY * 0.96;
                 player.squash = 1.28;
                 sfxJump(false);
+              } else if (p.kind === 'ice') {
+                player.vy = JUMP_VY * 1.2;
+                player.squash = 1.32;
+                bonusScore += 25;
+                sfxJump(true);
+                juice.burst(player.x, p.y + 2, '#E0F2FE', { count: 12, speed: 110, shape: 'shard' });
               } else if (p.kind === 'trampoline') {
                 player.vy = JUMP_VY * 1.9;
                 player.squash = 1.5;
-                bonusScore += 75;
+                const cMult = bumpCombo();
+                bonusScore += 75 * cMult;
                 sfxJump(true);
                 juice.addShake(5);
                 juice.addWave(cx, p.y, 75, '#C084FC', 0.4, 4);
                 juice.burst(cx, p.y, '#C084FC', { count: 18, speed: 180, shape: 'star', secondaryColor: '#FACC15' });
-                juice.addPopup(cx, p.y - 22, '⚡ MEGA-TRAMPOLIN! +75', '#E9D5FF', 14);
+                juice.addPopup(cx, p.y - 22, `⚡ MEGA-TRAMPOLIN! +${75 * cMult}`, '#E9D5FF', 14);
               } else if (p.hasSpring) {
                 p.springStretch = 1;
                 player.vy = JUMP_VY * 1.72;
                 player.squash = 1.46;
-                bonusScore += 50;
+                const cMult = bumpCombo();
+                bonusScore += 50 * cMult;
                 sfxJump(true);
                 juice.addWave(cx, p.y, 58, '#FACC15', 0.35, 3);
                 juice.burst(cx, p.y, '#FACC15', { count: 16, speed: 165, shape: 'star' });
-                juice.addPopup(cx, p.y - 20, 'SUPER-SPRUNG! +50', '#FEF08A', 13);
+                juice.addPopup(cx, p.y - 20, `SUPER-SPRUNG! +${50 * cMult}`, '#FEF08A', 13);
               } else {
                 player.vy = JUMP_VY;
                 player.squash = 1.25;
@@ -609,16 +676,18 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
             if (player.jetpack > 0 || (player.vy > 0 && player.y < my + 4)) {
               m.alive = false;
               monstersDefeated += 1;
-              const pts = player.fever > 0 ? 360 : 200;
+              const cMult = bumpCombo();
+              const basePts = m.electric ? 340 : 200;
+              const pts = Math.round(basePts * (player.fever > 0 ? 2 : 1) * (1 + (cMult - 1) * 0.2));
               bonusScore += pts;
-              if (player.jetpack <= 0) player.vy = JUMP_VY * 1.35;
+              if (player.jetpack <= 0) player.vy = JUMP_VY * 1.38;
               player.squash = 1.36;
               sfxExplosion(false);
               juice.addHitStop(0.045);
               juice.addShake(8);
-              juice.addWave(m.x, my, 74, '#C084FC', 0.4, 4);
-              juice.burst(m.x, my, '#C084FC', { count: 24, speed: 210, shape: 'star', secondaryColor: '#FACC15' });
-              juice.addPopup(m.x, my - 18, `⚡ STOMP! +${pts}`, '#FDE047', 15);
+              juice.addWave(m.x, my, 78, m.electric ? '#38BDF8' : '#C084FC', 0.4, 4);
+              juice.burst(m.x, my, m.electric ? '#38BDF8' : '#C084FC', { count: 24, speed: 210, shape: 'star', secondaryColor: '#FACC15' });
+              juice.addPopup(m.x, my - 18, cMult > 1 ? `⚡ STOMP ×${cMult}! +${pts}` : `⚡ STOMP! +${pts}`, '#FDE047', 15);
             } else if (player.shield && player.invuln <= 0) {
               player.shield = false;
               player.invuln = 1.25;
@@ -656,8 +725,11 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
             score: totalScore,
             heightM: currentM,
             stars: starsCollected,
+            combo: airCombo,
             jetpackSec: Math.ceil(player.jetpack),
+            magnetSec: Math.ceil(player.magnet),
             feverSec: Math.ceil(player.fever),
+            flapCdSec: Math.ceil(player.flapCd),
             shield: player.shield,
           });
         }
@@ -814,6 +886,10 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
           pGrad.addColorStop(0, '#F0ABFC');
           pGrad.addColorStop(0.5, '#A855F7');
           pGrad.addColorStop(1, '#581C87');
+        } else if (p.kind === 'ice') {
+          pGrad.addColorStop(0, '#E0F2FE');
+          pGrad.addColorStop(0.5, '#38BDF8');
+          pGrad.addColorStop(1, '#0284C7');
         } else if (p.kind === 'moving') {
           pGrad.addColorStop(0, '#7DD3FC');
           pGrad.addColorStop(0.5, '#0EA5E9');
@@ -828,7 +904,7 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
           pGrad.addColorStop(1, '#065F46');
         }
         ctx.fillStyle = pGrad;
-        ctx.strokeStyle = p.kind === 'trampoline' ? '#FEF08A' : 'rgba(255,255,255,0.62)';
+        ctx.strokeStyle = p.kind === 'trampoline' ? '#FEF08A' : p.kind === 'ice' ? '#E0F2FE' : 'rgba(255,255,255,0.62)';
         ctx.lineWidth = p.kind === 'trampoline' ? 2.2 : 1.6;
         ctx.beginPath();
         ctx.roundRect(p.x, py, p.w, 16, 8);
@@ -913,6 +989,10 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
           ctx.restore();
         }
 
+        if (p.hasMagnet) {
+          drawPowerOrb(ctx, cx, py - 22, 13, '#EC4899', '🧲', ts);
+        }
+
         if (p.hasShield) {
           drawPowerOrb(ctx, cx, py - 22, 13, '#38BDF8', '🛡️', ts);
         }
@@ -947,19 +1027,26 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
         ctx.restore();
       }
 
-      // Storm-Cloud Monsters
+      // Storm-Cloud Monsters (with Electric Storm Elite aura!)
       for (const m of monsters) {
         if (!m.alive) continue;
         const my = m.y + Math.sin(m.phase) * 5;
         ctx.save();
         ctx.translate(m.x, my);
-        const aura = ctx.createRadialGradient(0, 0, 6, 0, 0, m.r * 1.65);
-        aura.addColorStop(0, 'rgba(168, 85, 247, 0.45)');
+        const aura = ctx.createRadialGradient(0, 0, 6, 0, 0, m.r * 1.75);
+        aura.addColorStop(0, m.electric ? 'rgba(56, 189, 248, 0.62)' : 'rgba(168, 85, 247, 0.45)');
         aura.addColorStop(1, 'rgba(168, 85, 247, 0)');
         ctx.fillStyle = aura;
         ctx.beginPath();
-        ctx.arc(0, 0, m.r * 1.65, 0, Math.PI * 2);
+        ctx.arc(0, 0, m.r * 1.75, 0, Math.PI * 2);
         ctx.fill();
+        if (m.electric) {
+          ctx.strokeStyle = '#FEF08A';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, m.r * 1.12 + Math.sin(ts / 60) * 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         if (isSpriteReady(monsterImg)) {
           const sz = m.r * 2.55;
           ctx.drawImage(monsterImg, -sz / 2, -sz / 2, sz, sz);
@@ -999,6 +1086,17 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
       ctx.scale(player.facing * (2 - player.squash), player.squash);
       if (isSpriteReady(owlImg)) ctx.drawImage(owlImg, -30, -30, 60, 60);
       ctx.restore();
+
+      if (player.magnet > 0) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(236, 72, 153, ${0.42 + 0.25 * Math.sin(ts / 110)})`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(player.x, player.y, 44, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       if (player.shield) {
         ctx.save();
@@ -1055,11 +1153,15 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
           fontWeight: 900,
         }}
       >
-        <span style={{ color: '#FEF08A', fontVariantNumeric: 'tabular-nums' }}>🏆 {hud.score.toLocaleString('de-DE')}</span>
+        <span style={{ color: '#FEF08A', fontVariantNumeric: 'tabular-nums' }}>
+          🏆 {hud.score.toLocaleString('de-DE')}
+          {hud.combo > 1 && <span style={{ marginLeft: 5, color: '#38BDF8' }}>×{hud.combo}</span>}
+        </span>
         <span style={{ color: '#BAE6FD' }}>{hud.heightM} m</span>
         <span>
           ⭐ {hud.stars}
           {hud.shield ? ' 🛡️' : ''}
+          {hud.magnetSec > 0 ? ` 🧲${hud.magnetSec}s` : ''}
           {hud.feverSec > 0 ? ` 🔥2×` : ''}
           {hud.jetpackSec > 0 ? ` 🚀${hud.jetpackSec}s` : ''}
         </span>
@@ -1135,32 +1237,60 @@ export const SkyHopperGame: React.FC<SkyHopperGameProps> = ({ onFinish }) => {
         )}
       </div>
 
-      {/* Star-Shot Blaster Button against Storm-Cloud Monsters */}
-      <button
-        type="button"
-        onPointerDown={() => shootRef.current?.()}
-        style={{
-          width: '100%',
-          maxWidth: '420px',
-          height: '44px',
-          borderRadius: '15px',
-          border: '1.5px solid rgba(250, 204, 21, 0.6)',
-          background: 'linear-gradient(180deg, rgba(250, 204, 21, 0.25), rgba(168, 85, 247, 0.35))',
-          color: '#FEF08A',
-          fontSize: '13px',
-          fontWeight: 900,
-          fontFamily: 'inherit',
-          cursor: 'pointer',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: '0.4rem',
-          touchAction: 'none',
-          boxShadow: '0 4px 0 rgba(49, 46, 129, 0.85)',
-        }}
-      >
-        <Sparkles size={15} /> ⭐ STERNEN-SCHUSS (gegen Wolkenmonster · Leertaste)
-      </button>
+      {/* Dual Action Bar: Star-Shot Blaster + Clutch Emergency Air-Flap */}
+      <div style={{ width: '100%', maxWidth: '420px', display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: '0.45rem' }}>
+        <button
+          type="button"
+          onPointerDown={() => shootRef.current?.()}
+          style={{
+            height: '44px',
+            borderRadius: '15px',
+            border: '1.5px solid rgba(250, 204, 21, 0.6)',
+            background: 'linear-gradient(180deg, rgba(250, 204, 21, 0.25), rgba(168, 85, 247, 0.35))',
+            color: '#FEF08A',
+            fontSize: '12.5px',
+            fontWeight: 900,
+            fontFamily: 'inherit',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.35rem',
+            touchAction: 'none',
+            boxShadow: '0 4px 0 rgba(49, 46, 129, 0.85)',
+          }}
+        >
+          <Sparkles size={14} /> ⭐ STERN-SCHUSS
+        </button>
+
+        <button
+          type="button"
+          disabled={hud.flapCdSec > 0}
+          onPointerDown={() => flapRef.current?.()}
+          style={{
+            height: '44px',
+            borderRadius: '15px',
+            border: hud.flapCdSec <= 0 ? '1.5px solid rgba(56, 189, 248, 0.72)' : '1px solid rgba(255,255,255,0.14)',
+            background:
+              hud.flapCdSec <= 0
+                ? 'linear-gradient(180deg, rgba(14, 165, 233, 0.35), rgba(37, 99, 235, 0.45))'
+                : 'rgba(15, 23, 42, 0.78)',
+            color: hud.flapCdSec <= 0 ? '#E0F2FE' : '#94A3B8',
+            fontSize: '12px',
+            fontWeight: 900,
+            fontFamily: 'inherit',
+            cursor: hud.flapCdSec <= 0 ? 'pointer' : 'default',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.3rem',
+            touchAction: 'none',
+            boxShadow: hud.flapCdSec <= 0 ? '0 4px 0 rgba(30, 58, 138, 0.85)' : 'none',
+          }}
+        >
+          {hud.flapCdSec <= 0 ? '🪶 FLÜGEL-STOSS!' : `🪶 ${hud.flapCdSec}s`}
+        </button>
+      </div>
     </div>
   );
 };
