@@ -43,8 +43,12 @@ import {
   isAnswerCorrect,
   isGermanLanguage,
   isHardEntry,
+  isIrregularVerb,
   pickRandomAdventureMode,
   speechText,
+  verbFormsLine,
+  VERB_FORM_LABEL,
+  type VerbFormField,
 } from './vocabularyLearn';
 import {
   normalizeChildProfile,
@@ -84,10 +88,13 @@ import { CARD, GREEN_TEXT, HERO_GRADIENT, PINK_TEXT, PRIMARY } from '../componen
 
 type LearnMode = VocabularyLearnMode;
 type VocabTab = 'learn' | 'treasury' | 'badges';
+type VocabCategoryFilter = 'all' | 'vocab' | 'irregular';
 interface AdventureQueueItem {
   entryId: string;
   mode: LearnMode;
   direction: 'forward' | 'reverse';
+  /** Gesetzt bei Formen-Abfragen unregelmäßiger Verben (Simple Past / Past Participle). */
+  formField?: VerbFormField;
 }
 type ActiveActivity =
   | { kind: 'quiz'; onlyHard: boolean }
@@ -167,6 +174,10 @@ interface StudyCardProps {
   promptLanguage: string;
   answerLanguage: string;
   autoSpeak: boolean;
+  /** Zusatzzeile für unregelmäßige Verben, z. B. „meet · met · met“ (erst nach der Antwort). */
+  formsLine?: string;
+  /** Bei Formen-Abfragen: „Simple Past“ / „Past Participle“. */
+  formLabel?: string;
   onAnswer: (correct: boolean, mode: LearnMode) => void;
 }
 
@@ -178,6 +189,8 @@ function StudyCard({
   promptLanguage,
   answerLanguage,
   autoSpeak,
+  formsLine,
+  formLabel,
   onAnswer,
 }: StudyCardProps) {
   const [typed, setTyped] = useState('');
@@ -330,8 +343,8 @@ function StudyCard({
           </div>
         ) : (
           <div>
-            <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.09em', textTransform: 'uppercase', color: '#A5B4FC' }}>
-              {promptLanguage}
+            <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.09em', textTransform: 'uppercase', color: formLabel ? '#FDE047' : '#A5B4FC' }}>
+              {formLabel ? `${promptLanguage} · ${formLabel}` : promptLanguage}
             </div>
             <div
               style={{
@@ -588,6 +601,24 @@ function StudyCard({
         </div>
       )}
 
+      {result !== 'idle' && formsLine && (
+        <div
+          style={{
+            padding: '0.55rem 0.75rem',
+            borderRadius: '14px',
+            background: 'rgba(250, 204, 21, 0.14)',
+            border: '1px solid rgba(250, 204, 21, 0.4)',
+            color: '#FEF08A',
+            textAlign: 'center',
+            fontSize: 'var(--font-sm)',
+            fontWeight: 800,
+            letterSpacing: '0.01em',
+          }}
+        >
+          {formsLine}
+        </div>
+      )}
+
       {result === 'wrong' && (
         <button
           type="button"
@@ -644,6 +675,7 @@ export const Vocabulary = () => {
   const [allUsers, setAllUsers] = useState(() => mockDb.getUsers());
 
   const [activeTab, setActiveTab] = useState<VocabTab>('learn');
+  const [categoryFilter, setCategoryFilter] = useState<VocabCategoryFilter>('all');
   const [manageOpen, setManageOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [wordListOpen, setWordListOpen] = useState(false);
@@ -746,14 +778,32 @@ export const Vocabulary = () => {
     [gamState.exchangeRequests]
   );
 
+  const categoryCounts = useMemo(() => {
+    let vocab = 0;
+    let irregular = 0;
+    for (const entry of pool.entries) {
+      if (isIrregularVerb(entry)) irregular += 1;
+      else vocab += 1;
+    }
+    return { all: pool.entries.length, vocab, irregular };
+  }, [pool.entries]);
+
+  // Kategorie-Filter: normale Vokabeln und unregelmäßige Verben getrennt lernen
+  const activeEntries = useMemo(() => {
+    if (categoryFilter === 'all') return pool.entries;
+    return pool.entries.filter(entry =>
+      categoryFilter === 'irregular' ? isIrregularVerb(entry) : !isIrregularVerb(entry)
+    );
+  }, [pool.entries, categoryFilter]);
+
   const poolStats = useMemo(() => {
     const progress = pool.progressByUser?.[viewedUserId] || {};
-    const totalWords = pool.entries.length;
+    const totalWords = activeEntries.length;
     let totalMastered = 0;
     let totalDue = 0;
     let totalHard = 0;
 
-    for (const entry of pool.entries) {
+    for (const entry of activeEntries) {
       const p = progress[entry.id];
       if ((p?.streak || 0) >= 2) totalMastered += 1;
       if (!p?.nextReviewAt || p.nextReviewAt <= nowMs) totalDue += 1;
@@ -763,15 +813,15 @@ export const Vocabulary = () => {
     const daysLeft = daysUntilExam(pool.examDate);
     const pacePerDay = dailyExamTarget(Math.max(0, totalWords - totalMastered), daysLeft);
     return { totalWords, totalMastered, totalDue, totalHard, daysLeft, pacePerDay };
-  }, [pool, viewedUserId, nowMs]);
+  }, [pool, activeEntries, viewedUserId, nowMs]);
 
   const entriesForActivity = (onlyHard: boolean): VocabularyEntry[] => {
     const progress = pool.progressByUser?.[actingUserId] || {};
     if (onlyHard) {
-      const hard = pool.entries.filter(entry => isHardEntry(progress[entry.id]));
+      const hard = activeEntries.filter(entry => isHardEntry(progress[entry.id]));
       if (hard.length > 0) return hard;
     }
-    return pool.entries;
+    return activeEntries;
   };
 
   const pickSessionBatch = (onlyHard: boolean): VocabularyEntry[] => {
@@ -791,10 +841,17 @@ export const Vocabulary = () => {
   };
 
   const rollAdventureItem = (entryId: string, previousMode?: LearnMode): AdventureQueueItem => {
+    const entry = activeEntries.find(e => e.id === entryId) || pool.entries.find(e => e.id === entryId) || null;
+    // Unregelmäßige Verben: einen Teil der Aufgaben als Formen-Abfrage (Simple Past / Past Participle)
+    if (entry && isIrregularVerb(entry) && entry.simplePast && entry.pastParticiple && Math.random() < 0.6) {
+      const formField: VerbFormField = Math.random() < 0.5 ? 'simplePast' : 'pastParticiple';
+      const mode: LearnMode = Math.random() < 0.45 ? 'choice' : 'type';
+      return { entryId, mode, direction: 'forward', formField };
+    }
     const itemDirection: 'forward' | 'reverse' = Math.random() < 0.5 ? 'forward' : 'reverse';
     const itemAnswerLang = itemDirection === 'forward' ? pool.languageTo : pool.languageFrom;
     const mode = pickRandomAdventureMode({
-      canChoose: pool.entries.length > 1,
+      canChoose: activeEntries.length > 1,
       canSpeak: canSpeak(),
       canDictate: !isGermanLanguage(itemAnswerLang),
       previousMode,
@@ -868,19 +925,32 @@ export const Vocabulary = () => {
 
   const sessionPercent = sessionTotal ? Math.min(100, Math.round((sessionAnswered / sessionTotal) * 100)) : 0;
   const currentDirection: 'forward' | 'reverse' = currentQueueItem?.direction || 'forward';
-  const promptLanguage = currentDirection === 'forward' ? pool.languageFrom : pool.languageTo;
-  const answerLanguage = currentDirection === 'forward' ? pool.languageTo : pool.languageFrom;
-  const prompt = currentEntry ? (currentDirection === 'forward' ? currentEntry.front : currentEntry.back) : '';
-  const answer = currentEntry ? (currentDirection === 'forward' ? currentEntry.back : currentEntry.front) : '';
+  const currentFormField = currentQueueItem?.formField;
+  const promptLanguage = currentFormField
+    ? pool.languageFrom
+    : currentDirection === 'forward' ? pool.languageFrom : pool.languageTo;
+  const answerLanguage = currentFormField
+    ? pool.languageFrom
+    : currentDirection === 'forward' ? pool.languageTo : pool.languageFrom;
+  const prompt = currentEntry
+    ? (currentFormField || currentDirection === 'forward' ? currentEntry.front : currentEntry.back)
+    : '';
+  const answer = currentEntry
+    ? (currentFormField
+        ? (currentEntry[currentFormField] || '')
+        : currentDirection === 'forward' ? currentEntry.back : currentEntry.front)
+    : '';
   const learnMode: LearnMode = currentQueueItem?.mode || 'type';
 
   const choiceOptions =
     currentEntry && learnMode === 'choice'
       ? buildChoiceOptions(
           currentEntry,
-          pool.entries,
-          currentDirection === 'forward' ? entry => entry.back : entry => entry.front,
-          `${currentEntry.id}:${sessionSeq}`
+          activeEntries,
+          currentFormField
+            ? entry => entry[currentFormField] || ''
+            : currentDirection === 'forward' ? entry => entry.back : entry => entry.front,
+          `${currentEntry.id}:${sessionSeq}:${currentFormField || ''}`
         )
       : [];
 
@@ -1267,7 +1337,7 @@ export const Vocabulary = () => {
           </div>
         ) : currentEntry ? (
           <StudyCard
-            key={`${currentEntry.id}:${sessionSeq}:${learnMode}:${currentDirection}`}
+            key={`${currentEntry.id}:${sessionSeq}:${learnMode}:${currentDirection}:${currentFormField || ''}`}
             mode={learnMode}
             options={choiceOptions}
             prompt={prompt}
@@ -1275,6 +1345,8 @@ export const Vocabulary = () => {
             promptLanguage={promptLanguage}
             answerLanguage={answerLanguage}
             autoSpeak={autoSpeak}
+            formsLine={verbFormsLine(currentEntry)}
+            formLabel={currentFormField ? VERB_FORM_LABEL[currentFormField] : undefined}
             onAnswer={answerCard}
           />
         ) : (
@@ -1889,12 +1961,16 @@ export const Vocabulary = () => {
                 <img src="/vocab-game/hero-owl.png" alt="Vokabel-Eule" style={{ width: '88px', height: '88px', objectFit: 'contain' }} />
               </div>
               <h2 style={{ color: 'var(--color-text)', margin: '0 0 0.35rem', fontSize: 'var(--font-lg)', fontWeight: 900 }}>
-                Der Vokabel-Pool ist noch leer
+                {pool.entries.length === 0
+                  ? 'Der Vokabel-Pool ist noch leer'
+                  : 'Keine Vokabeln in dieser Kategorie'}
               </h2>
               <p style={{ color: 'var(--color-text-muted)', margin: 0, fontSize: 'var(--font-sm)' }}>
-                {user?.isChild
-                  ? 'Sobald deine Eltern die ersten Vokabeln eingetragen haben, kannst du loslegen und Diamanten sammeln!'
-                  : 'Fotografiere eine Vokabelseite ab oder füge Wörter manuell in den Pool ein.'}
+                {pool.entries.length > 0
+                  ? 'Wähle oben „Alle“, um wieder den ganzen Pool zu sehen.'
+                  : user?.isChild
+                    ? 'Sobald deine Eltern die ersten Vokabeln eingetragen haben, kannst du loslegen und Diamanten sammeln!'
+                    : 'Fotografiere eine Vokabelseite ab oder füge Wörter manuell in den Pool ein.'}
               </p>
             </div>
           ) : (
@@ -1984,6 +2060,59 @@ export const Vocabulary = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Kategorie-Umschalter: normale Vokabeln und unregelmäßige Verben getrennt lernen */}
+              {(categoryCounts.irregular > 0 || categoryCounts.vocab > 0) && (
+                <div
+                  style={{
+                    position: 'relative',
+                    zIndex: 2,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    overflowX: 'auto',
+                    paddingBottom: '2px',
+                  }}
+                >
+                  {([
+                    { id: 'all', label: `Alle (${categoryCounts.all})` },
+                    { id: 'vocab', label: `Vokabeln (${categoryCounts.vocab})` },
+                    { id: 'irregular', label: `Unregelmäßige Verben (${categoryCounts.irregular})` },
+                  ] as const)
+                    .filter(chip => chip.id !== 'irregular' || categoryCounts.irregular > 0)
+                    .filter(chip => chip.id !== 'vocab' || categoryCounts.vocab > 0)
+                    .map(chip => {
+                      const active = categoryFilter === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => setCategoryFilter(chip.id)}
+                          aria-pressed={active}
+                          style={{
+                            height: '32px',
+                            padding: '0 0.8rem',
+                            borderRadius: '999px',
+                            border: active ? '1.5px solid #FDE047' : '1px solid rgba(255,255,255,0.18)',
+                            background: active
+                              ? 'linear-gradient(180deg, #F59E0B 0%, #B45309 100%)'
+                              : 'rgba(15, 23, 42, 0.45)',
+                            color: active ? '#FFFFFF' : '#CBD5E1',
+                            fontSize: '11.5px',
+                            fontWeight: 900,
+                            fontFamily: 'inherit',
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                            cursor: 'pointer',
+                            boxShadow: active ? '0 3px 0 #78350F' : 'none',
+                          }}
+                        >
+                          {chip.label}
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
 
               {/* Overall Pool Mastery Bar */}
               <div
@@ -2105,7 +2234,7 @@ export const Vocabulary = () => {
                     onClick: () => setActivity({ kind: 'audio', onlyHard: false }),
                   },
                   {
-                    label: 'Wörter',
+                    label: 'Liste',
                     icon: List,
                     bg: 'rgba(192, 132, 252, 0.22)',
                     border: 'rgba(216, 180, 254, 0.5)',
@@ -2198,6 +2327,7 @@ export const Vocabulary = () => {
         set={wordListOpen ? pool : null}
         userId={viewedUserId}
         canEdit={!user?.isChild}
+        initialCategory={categoryFilter}
         onSaveSet={updated => mockDb.saveVocabularyPool(updated)}
         onClose={() => setWordListOpen(false)}
       />

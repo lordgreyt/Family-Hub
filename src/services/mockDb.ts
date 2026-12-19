@@ -281,10 +281,19 @@ export interface GradeChildRecord {
 
 export type GradeBook = Record<string, GradeChildRecord>;
 
+/** Kategorie einer Vokabel im gemeinsamen Pool. Fehlt sie, gilt die Vokabel als normale Vokabel. */
+export type VocabularyCategory = 'vocab' | 'irregular';
+
 export interface VocabularyEntry {
   id: string;
   front: string;
   back: string;
+  /** 'irregular' = unregelmäßiges Verb (Extra-Kategorie mit den drei Formen). */
+  category?: VocabularyCategory;
+  /** Nur unregelmäßige Verben: simple past (2. Form). */
+  simplePast?: string;
+  /** Nur unregelmäßige Verben: past participle (3. Form). */
+  pastParticiple?: string;
 }
 
 export type VocabularyLearnMode = 'choice' | 'type' | 'audio' | 'dictation';

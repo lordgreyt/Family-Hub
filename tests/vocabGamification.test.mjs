@@ -61,6 +61,39 @@ test('consolidateVocabularyPool führt alle alten Units dedupliziert mit Fortsch
   assert.equal(pool.progressByUser?.Lennart?.e3?.correctCount, 1);
 });
 
+test('consolidateVocabularyPool erhält Kategorie und Verbformen unregelmäßiger Verben', () => {
+  const pool = consolidateVocabularyPool([
+    {
+      id: 'unit-1',
+      title: 'Unit 1',
+      languageFrom: 'Englisch',
+      languageTo: 'Deutsch',
+      createdAt: 1000,
+      createdBy: 'Falko',
+      entries: [{ id: 'e1', front: 'meet', back: 'treffen' }],
+    },
+    {
+      id: 'irregular_verbs',
+      title: 'Unregelmäßige Verben',
+      languageFrom: 'Englisch',
+      languageTo: 'Deutsch',
+      createdAt: 2000,
+      createdBy: 'Hermes',
+      entries: [
+        { id: 'v1', front: 'meet', back: 'kennen lernen; (sich) treffen', category: 'irregular', simplePast: 'met', pastParticiple: 'met' },
+        { id: 'v2', front: 'go', back: 'gehen; fahren', category: 'irregular', simplePast: 'went', pastParticiple: 'gone' },
+      ],
+    },
+  ]);
+
+  assert.equal(pool.entries.length, 3);
+  const verb = pool.entries.find(entry => entry.id === 'v1');
+  assert.equal(verb.category, 'irregular');
+  assert.equal(verb.simplePast, 'met');
+  assert.equal(verb.pastParticiple, 'met');
+  assert.equal(pool.entries.find(entry => entry.id === 'e1').category, undefined);
+});
+
 test('50er-Block erzeugt leistungsgerechte Schatztruhe, Fairness-Cap verhindert Durchklicken desselben Wortes', () => {
   const settings = { ...DEFAULT_GAMIFICATION_SETTINGS, chestSize: 10, dailyGoal: 5 };
   let profile = createEmptyChildProfile('Lennart', new Date(2026, 10, 23, 10, 0, 0));

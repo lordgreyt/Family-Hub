@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, ChevronLeft, Languages, RotateCcw, Sparkles, Turtle, Volume2, VolumeX, X } from 'lucide-react';
 import type { VocabularyEntry, VocabularySet } from '../../services/mockDb';
-import { speechText } from '../../pages/vocabularyLearn';
+import { isIrregularVerb, speechText } from '../../pages/vocabularyLearn';
 import { SPEECH_RATE_NORMAL, SPEECH_RATE_SLOW, canSpeak, speakText, stopSpeaking } from '../../pages/speech';
 import { CARD, GREEN_TEXT, HERO_GRADIENT, PINK_TEXT, PRIMARY } from '../SurgeryFinance/theme';
 
@@ -262,6 +262,22 @@ export const VocabFlashcards: React.FC<VocabFlashcardsProps> = ({
               {flipped && (
                 <div style={{ marginTop: '0.6rem', fontSize: 'var(--font-sm)', fontWeight: 600, color: 'var(--color-text-muted)' }}>
                   {promptText}
+                </div>
+              )}
+              {flipped && current && isIrregularVerb(current) && current.simplePast && current.pastParticiple && (
+                <div
+                  style={{
+                    marginTop: '0.45rem',
+                    display: 'inline-block',
+                    padding: '0.25rem 0.7rem',
+                    borderRadius: '999px',
+                    background: '#ECE8FF',
+                    color: PRIMARY,
+                    fontSize: 'var(--font-sm)',
+                    fontWeight: 800,
+                  }}
+                >
+                  {current.simplePast} · {current.pastParticiple}
                 </div>
               )}
             </div>

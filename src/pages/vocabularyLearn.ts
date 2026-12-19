@@ -9,6 +9,24 @@ export const MODE_LABEL: Record<LearnMode, string> = {
   dictation: 'Diktat',
 };
 
+export type VerbFormField = 'simplePast' | 'pastParticiple';
+
+export const VERB_FORM_LABEL: Record<VerbFormField, string> = {
+  simplePast: 'Simple Past',
+  pastParticiple: 'Past Participle',
+};
+
+/** Unregelmäßiges Verb (eigene Kategorie im Vokabel-Pool)? */
+export function isIrregularVerb(entry: VocabularyEntry): boolean {
+  return entry.category === 'irregular';
+}
+
+/** Anzeige-Zeile der drei Formen: „meet · met · met" (leer für normale Vokabeln). */
+export function verbFormsLine(entry: VocabularyEntry): string {
+  if (!isIrregularVerb(entry)) return '';
+  return [entry.front, entry.simplePast, entry.pastParticiple].filter(Boolean).join(' · ');
+}
+
 export const MODE_HINT: Record<LearnMode, string> = {
   choice: 'Welche Übersetzung passt?',
   type: 'Schreibe die Übersetzung.',

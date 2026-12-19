@@ -29,10 +29,24 @@ function normalizeVocabularyImport(input, makeId = randomUUID) {
     const front = row.front.trim();
     const back = row.back.trim();
     if (!front || !back || front.length > 180 || back.length > 240) continue;
-    const key = `${front.toLocaleLowerCase()}\u0000${back.toLocaleLowerCase()}`;
+    const irregular = row.category === 'irregular';
+    let simplePast = '';
+    let pastParticiple = '';
+    if (irregular) {
+      if (typeof row.simplePast !== 'string' || typeof row.pastParticiple !== 'string') continue;
+      simplePast = row.simplePast.trim();
+      pastParticiple = row.pastParticiple.trim();
+      if (!simplePast || !pastParticiple || simplePast.length > 120 || pastParticiple.length > 120) continue;
+    }
+    const key = `${front.toLocaleLowerCase()}\u0000${back.toLocaleLowerCase()}\u0000${irregular ? 'irregular' : 'vocab'}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    entries.push({ id: makeId(), front, back });
+    entries.push({
+      id: makeId(),
+      front,
+      back,
+      ...(irregular ? { category: 'irregular', simplePast, pastParticiple } : {}),
+    });
   }
 
   if (!entries.length) throw new TypeError('Keine gültigen Vokabelpaare gefunden.');
@@ -63,9 +77,10 @@ function mergeVocabularyImport(current, incoming, now = Date.now()) {
 
   const id = existing?.id || incoming.setId;
   const priorEntries = Array.isArray(existing?.entries) ? existing.entries.filter(Boolean) : [];
-  const seen = new Set(priorEntries.map((entry) => `${normalizedKey(entry.front)}\u0000${normalizedKey(entry.back)}`));
+  const entriesKey = (entry) => `${normalizedKey(entry.front)}\u0000${normalizedKey(entry.back)}\u0000${entry.category === 'irregular' ? 'irregular' : 'vocab'}`;
+  const seen = new Set(priorEntries.map(entriesKey));
   const additions = incoming.entries.filter((entry) => {
-    const key = `${normalizedKey(entry.front)}\u0000${normalizedKey(entry.back)}`;
+    const key = entriesKey(entry);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

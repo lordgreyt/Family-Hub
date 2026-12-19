@@ -43,6 +43,39 @@ test('merges pages with the same title and language pair without duplicating wor
   assert.equal(secondMerge.store[firstMerge.setId].updatedAt, 2000);
 });
 
+test('keeps irregular verb category and forms, and dedupes them separately from normal vocabulary', () => {
+  const batch = normalizeVocabularyImport({
+    title: 'Unregelmäßige Verben', languageFrom: 'Englisch', languageTo: 'Deutsch',
+    entries: [
+      { front: 'go', back: 'gehen', category: 'irregular', simplePast: 'went', pastParticiple: 'gone' },
+      { front: 'go', back: 'gehen' },
+      { front: 'meet', back: 'treffen', category: 'irregular', simplePast: 'met' },
+      { front: 'meet', back: 'treffen', category: 'irregular', simplePast: 'met', pastParticiple: 'met' },
+    ],
+  }, makeId);
+
+  assert.equal(batch.entries.length, 3);
+  assert.deepEqual(
+    { category: batch.entries[0].category, simplePast: batch.entries[0].simplePast, pastParticiple: batch.entries[0].pastParticiple },
+    { category: 'irregular', simplePast: 'went', pastParticiple: 'gone' },
+  );
+  assert.equal(batch.entries[1].category, undefined);
+  assert.deepEqual(
+    { front: batch.entries[2].front, simplePast: batch.entries[2].simplePast, pastParticiple: batch.entries[2].pastParticiple },
+    { front: 'meet', simplePast: 'met', pastParticiple: 'met' },
+  );
+
+  // Ein Merge mit normaler Vokabel gleicher Bedeutung legt keinen doppelten unregelmäßigen Eintrag an
+  const merged = mergeVocabularyImport({}, batch, 1000);
+  const again = normalizeVocabularyImport({
+    title: 'Unregelmäßige Verben', languageFrom: 'Englisch', languageTo: 'Deutsch',
+    entries: [{ front: 'go', back: 'gehen', category: 'irregular', simplePast: 'went', pastParticiple: 'gone' }],
+  }, makeId);
+  const second = mergeVocabularyImport(merged.store, again, 2000);
+  assert.equal(second.addedCount, 0);
+  assert.equal(second.totalCount, 3);
+});
+
 test('rejects missing titles and oversized batches', () => {
   assert.throws(() => normalizeVocabularyImport({ languageFrom: 'Englisch', languageTo: 'Deutsch', entries: [{ front: 'x', back: 'y' }] }), /Titel/);
   assert.throws(() => normalizeVocabularyImport({ title: 'Unit', languageFrom: 'Englisch', languageTo: 'Deutsch', entries: Array(301).fill({ front: 'x', back: 'y' }) }), /300/);

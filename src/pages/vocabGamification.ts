@@ -1293,13 +1293,14 @@ export function consolidateVocabularyPool(sets: VocabularySet[]): VocabularySet 
   const keyToEntryId = new Map<string, string>();
   const oldIdToCanonicalId = new Map<string, string>();
 
-  const pairKey = (front: string, back: string) =>
-    `${front.trim().toLowerCase()}:::${back.trim().toLowerCase()}`;
+  const pairKey = (front: string, back: string, category: string) =>
+    `${front.trim().toLowerCase()}:::${back.trim().toLowerCase()}:::${category}`;
 
   for (const s of sorted) {
     for (const entry of s.entries || []) {
       if (!entry || !entry.front?.trim() || !entry.back?.trim()) continue;
-      const key = pairKey(entry.front, entry.back);
+      const irregular = entry.category === 'irregular';
+      const key = pairKey(entry.front, entry.back, irregular ? 'irregular' : 'vocab');
       const existingId = keyToEntryId.get(key);
       if (existingId) {
         oldIdToCanonicalId.set(entry.id, existingId);
@@ -1312,6 +1313,13 @@ export function consolidateVocabularyPool(sets: VocabularySet[]): VocabularySet 
         id,
         front: entry.front.trim(),
         back: entry.back.trim(),
+        ...(irregular
+          ? {
+              category: 'irregular' as const,
+              ...(entry.simplePast?.trim() ? { simplePast: entry.simplePast.trim() } : {}),
+              ...(entry.pastParticiple?.trim() ? { pastParticiple: entry.pastParticiple.trim() } : {}),
+            }
+          : {}),
       });
     }
   }
