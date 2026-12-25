@@ -1,0 +1,159 @@
+/* PC-Technik (Kinder-Lernseite) */
+
+.pc-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  max-width: 860px;
+  margin: 0 auto;
+  padding-bottom: 2.5rem;
+}
+
+/* EVA-Prinzip */
+.pc-eva {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.5rem;
+}
+
+.pc-eva-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.7rem 0.75rem;
+  border-radius: var(--radius-md);
+  background: #F7F5FF;
+  min-width: 0;
+}
+
+.pc-eva-arrow {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .pc-eva {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1.15rem;
+  }
+  .pc-eva-arrow {
+    display: block;
+    position: absolute;
+    right: -1rem;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+}
+
+/* Kachel-Gitter */
+.pc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.65rem;
+}
+
+.pc-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.pc-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.pc-card:active {
+  transform: scale(0.98);
+}
+
+.pc-card-art {
+  display: block;
+  margin: 0.45rem 0.45rem 0;
+  border-radius: 14px;
+  overflow: hidden;
+  aspect-ratio: 160 / 110;
+}
+
+.pc-card-name {
+  padding: 0.45rem 0.65rem 0;
+  font-size: var(--font-sm);
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.pc-card-nick {
+  padding: 0.05rem 0.65rem 0.65rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  line-height: 1.25;
+}
+
+/* Detail-Overlay */
+.pc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(23, 20, 58, 0.45);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  animation: pcFadeIn 0.18s ease;
+}
+
+.pc-modal {
+  width: 100%;
+  max-width: 480px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--color-surface);
+  border-radius: 26px 26px 0 0;
+  padding: 1.1rem 1.05rem calc(1.1rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  box-shadow: var(--shadow-xl);
+  animation: pcSlideUp 0.22s ease;
+}
+
+@media (min-width: 640px) {
+  .pc-modal-backdrop {
+    align-items: center;
+    padding: 1rem;
+  }
+  .pc-modal {
+    border-radius: var(--radius-xl);
+  }
+}
+
+.pc-modal-art {
+  aspect-ratio: 160 / 110;
+  padding: 0.6rem;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@keyframes pcFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pcSlideUp {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}

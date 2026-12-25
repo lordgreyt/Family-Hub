@@ -1,4 +1,4 @@
-import { Home, CheckSquare, CreditCard, Wallet, Calculator, Star, Settings, SlidersHorizontal, GraduationCap, Luggage, Euro, Banknote, Languages, Crown, Gamepad2, ShoppingCart, Refrigerator } from 'lucide-react';
+import { Home, CheckSquare, CreditCard, Wallet, Calculator, Star, Settings, SlidersHorizontal, GraduationCap, Luggage, Euro, Banknote, Languages, Crown, Gamepad2, ShoppingCart, Refrigerator, Monitor } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { User } from '../services/mockDb';
 
@@ -18,6 +18,7 @@ export const getNavItems = (user: User | null, showPacklist = true, showHolidayB
     { to: '/vokabeln', icon: Languages, label: 'Vokabeln' },
     { to: '/rechtschreibung', icon: Crown, label: 'Rechtschreibung' },
     { to: '/spielhalle', icon: Gamepad2, label: 'Spielhalle' },
+    { to: '/pc-technik', icon: Monitor, label: 'PC-Technik' },
     ...(user.id === 'Falko' ? [
       { to: '/n26', icon: CreditCard, label: 'N26' },
     ] : []),

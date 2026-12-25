@@ -5,9 +5,23 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '1.5.2';
+export const APP_VERSION = '1.6.0';
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.6.0',
+    date: '2026-12-25',
+    title: 'PC-Technik für Kinder',
+    changes: [
+      'Neuer Menüpunkt „PC-Technik" mit einfachen Erklärungen rund um Computer',
+      'Im PC drin: Gehäuse, Mainboard, Prozessor, Arbeitsspeicher, Grafikkarte, SSD, Netzteil und Kühlung – jedes mit Illustration',
+      'Von außen: Monitor, Tastatur, Maus, Lautsprecher und USB-Stick',
+      'Netzwerk & Internet: Router, LAN-Kabel, WLAN, Switch, Server und Internet',
+      'Jedes Teil mit kindgerechter Erklärung, Vergleich und Fun-Fact – Tippen öffnet die Detailansicht',
+      'EVA-Prinzip (Eingabe → Verarbeitung → Ausgabe) kindgerecht erklärt',
+      'Kleines PC-Quiz mit 9 Fragen und Punktestand',
+    ],
+  },
   {
     version: '1.5.2',
     date: '2026-11-10',

@@ -22,6 +22,10 @@
     {
       "source": "/spielhalle",
       "destination": "/index.html"
+    },
+    {
+      "source": "/pc-technik",
+      "destination": "/index.html"
     }
   ],
   "functions": {

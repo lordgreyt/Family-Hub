@@ -22,6 +22,7 @@ import { Grades } from './pages/Grades';
 import { Vocabulary } from './pages/Vocabulary';
 import { Spelling } from './pages/Spelling';
 import { Arcade } from './pages/Arcade';
+import { PcTechnik } from './pages/PcTechnik';
 import { VictronProvider } from './context/VictronContext';
 import { initBackupService } from './services/backupService';
 
@@ -29,6 +30,7 @@ import { initBackupService } from './services/backupService';
 
 import './index.css';
 import './styles/gradient.css';
+import './styles/pc-technik.css';
 
 function App() {
 
@@ -56,6 +58,7 @@ function App() {
               <Route path="/vokabeln" element={<Vocabulary />} />
               <Route path="/rechtschreibung" element={<Spelling />} />
               <Route path="/spielhalle" element={<Arcade />} />
+              <Route path="/pc-technik" element={<PcTechnik />} />
               <Route path="/vorrat" element={<Pantry />} />
               <Route path="/einkaufsliste" element={<Shopping />} />
               <Route path="/packliste" element={<PackingList />} />

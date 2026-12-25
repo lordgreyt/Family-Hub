@@ -7,6 +7,7 @@ export type HubIconName =
   | 'vocab'
   | 'spelling'
   | 'arcade'
+  | 'it'
   | 'n26'
   | 'shopping'
   | 'pantry'
@@ -123,6 +124,26 @@ function renderIconContent(name: HubIconName, id: string): React.ReactNode {
           <circle cx="31.5" cy="22" r="2" fill="#FDE047" />
           <circle cx="34.5" cy="25.5" r="2" fill="#38BDF8" />
           <circle cx="28.5" cy="25.5" r="2" fill="#F472B6" />
+        </>
+      );
+
+    case 'it':
+      return (
+        <>
+          <BgSquircle id={id} c1="#4B8DFF" c2="#6D5DF0" />
+          <defs>
+            <linearGradient id={`${id}itA`} x1="8" y1="10" x2="40" y2="34" gradientUnits="userSpaceOnUse">
+              <stop stopColor="#5EA0FF" />
+              <stop offset="1" stopColor="#3F34C4" />
+            </linearGradient>
+          </defs>
+          <rect x="8" y="10" width="32" height="23" rx="4.5" fill={`url(#${id}itA)`} />
+          <rect x="12.5" y="14.5" width="23" height="14" rx="2.5" fill="#FFFFFF" fillOpacity="0.92" />
+          <rect x="16.5" y="18" width="7" height="7" rx="1.8" fill="#FFD66B" />
+          <rect x="26" y="18" width="7" height="2.8" rx="1.4" fill="#6D5DF0" />
+          <rect x="26" y="23" width="7" height="2.8" rx="1.4" fill="#6D5DF0" />
+          <rect x="21" y="33" width="6" height="4" fill="#3F34C4" />
+          <rect x="14" y="37" width="20" height="3.4" rx="1.7" fill="#3F34C4" />
         </>
       );
 
@@ -845,6 +866,7 @@ const NAV_PATH_MAP: Record<string, HubIconName> = {
   '/vokabeln': 'vocab',
   '/rechtschreibung': 'spelling',
   '/spielhalle': 'arcade',
+  '/pc-technik': 'it',
   '/n26': 'n26',
   '/einkaufsliste': 'shopping',
   '/vorrat': 'pantry',
