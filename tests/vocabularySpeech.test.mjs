@@ -8,6 +8,7 @@ const fetchCalls = [];
 const storage = new Map();
 let failNextAudioPlay = false;
 let nextFetchFail502 = false;
+let nextFetchChallenge = false;
 
 class FakeAudio {
   constructor() {
@@ -75,6 +76,18 @@ globalThis.localStorage = {
 };
 globalThis.fetch = async (url, init) => {
   fetchCalls.push({ url, init });
+  if (nextFetchChallenge) {
+    nextFetchChallenge = false;
+    return {
+      ok: false,
+      status: 403,
+      headers: {
+        get: name =>
+          name === 'x-vercel-mitigated' ? 'challenge' : name === 'content-type' ? 'text/html' : null,
+      },
+      text: async () => '<!doctype html><title>Vercel Security Checkpoint</title>',
+    };
+  }
   if (nextFetchFail502) {
     nextFetchFail502 = false;
     return {
@@ -112,6 +125,7 @@ function reset() {
   fetchCalls.length = 0;
   failNextAudioPlay = false;
   nextFetchFail502 = false;
+  nextFetchChallenge = false;
   storage.clear();
   storage.set('family_hub_vocab_tts_key', 'sk-test-openai-key-1234567890');
   stopSpeaking();
@@ -185,4 +199,18 @@ test('leerer Text löst keinen Request aus und unlockAudio wirft nicht', async (
   assert.equal(speakText('   ', 'Deutsch'), false);
   await tick();
   assert.equal(fetchCalls.length, 0);
+});
+
+test('Vercel-Sicherheitsprüfung (403 challenge) wird nicht wiederholt und pausiert Netzwerk-TTS', async () => {
+  reset();
+  nextFetchChallenge = true;
+  let errorCalled = 0;
+  assert.equal(speakText('castle', 'Englisch', () => { errorCalled += 1; }), true);
+  await tick();
+  assert.equal(errorCalled, 1);
+  assert.equal(fetchCalls.length, 1, 'kein Token-Refresh-Retry bei Vercel-Challenge');
+  // Zweiter Versuch während des Cooldowns darf keinen weiteren Request auslösen
+  assert.equal(speakText('castle', 'Englisch', () => { errorCalled += 1; }), true);
+  await tick();
+  assert.equal(fetchCalls.length, 1, 'während des Cooldowns bleibt das Netzwerk ruhig');
 });

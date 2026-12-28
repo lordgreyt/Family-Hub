@@ -64,6 +64,19 @@ let activeRunId = 0;
 const memoryAudioCache = new Map<string, CachedAudio>();
 const inflightFetches = new Map<string, Promise<{ audio: CachedAudio; fromCache: boolean }>>();
 let lastTtsErrorMessage = '';
+// Vercel-Sicherheitsprüfung ("Vercel Security Checkpoint", system-action challenge):
+// eine 403-HTML-Antwort kann kein fetch lösen. Statt weiter Requests zu erzeugen, die die
+// Mitigation nur verlängern, pausieren wir Netzwerk-TTS für kurze Zeit.
+let ttsChallengeUntil = 0;
+const TTS_CHALLENGE_COOLDOWN_MS = 90_000;
+let prefetchChain: Promise<void> = Promise.resolve();
+
+function isVercelChallenge(response: Response): boolean {
+  const mitigated = typeof response.headers?.get === 'function' ? response.headers.get('x-vercel-mitigated') || '' : '';
+  if (/challenge/i.test(mitigated)) return true;
+  const contentType = typeof response.headers?.get === 'function' ? response.headers.get('content-type') || '' : '';
+  return response.status === 403 && /text\/html/i.test(contentType);
+}
 
 export function canSpeak(): boolean {
   return typeof window !== 'undefined' && (typeof Audio !== 'undefined' || getAudioContextClass() !== null);
@@ -395,6 +408,10 @@ async function fetchFromNetworkWithRetry(
     let bytes: Uint8Array | null = null;
     let backendMissing = false;
 
+    if (Date.now() < ttsChallengeUntil) {
+      throw new Error('Vercel-Sicherheitsprüfung aktiv – bitte in etwa einer Minute noch einmal versuchen.');
+    }
+
     const headers = await getFirebaseAuthHeaders();
     if (headers) {
       try {
@@ -406,6 +423,11 @@ async function fetchFromNetworkWithRetry(
           },
           body: JSON.stringify({ text, language, voice, accent }),
         });
+
+        if (isVercelChallenge(response)) {
+          ttsChallengeUntil = Date.now() + TTS_CHALLENGE_COOLDOWN_MS;
+          throw new Error('Vercel-Sicherheitsprüfung aktiv – bitte in etwa einer Minute noch einmal versuchen.');
+        }
 
         // Falls ein Firebase-Token abgelaufen ist (401) oder gerade erst freigeschaltet wurde (403), 1× frisch erneuern
         if (response.status === 401 || response.status === 403) {
@@ -419,11 +441,16 @@ async function fetchFromNetworkWithRetry(
               },
               body: JSON.stringify({ text, language, voice, accent }),
             });
+            if (isVercelChallenge(response)) {
+              ttsChallengeUntil = Date.now() + TTS_CHALLENGE_COOLDOWN_MS;
+              throw new Error('Vercel-Sicherheitsprüfung aktiv – bitte in etwa einer Minute noch einmal versuchen.');
+            }
           }
         }
 
         if (response.ok) {
           bytes = await readResponseAudioBytes(response);
+          ttsChallengeUntil = 0;
         } else if (response.status === 404) {
           backendMissing = true;
         } else {
@@ -494,6 +521,10 @@ async function fetchFromNetworkWithRetry(
       });
 
       if (!response.ok) {
+        if (isVercelChallenge(response)) {
+          ttsChallengeUntil = Date.now() + TTS_CHALLENGE_COOLDOWN_MS;
+          throw new Error('Vercel-Sicherheitsprüfung aktiv – bitte in etwa einer Minute noch einmal versuchen.');
+        }
         const errBody = await response.json().catch(() => ({}));
         const msg = errBody?.error?.message || `HTTP ${response.status}`;
         if (response.status === 401) {
@@ -600,7 +631,13 @@ export function prefetchSpeech(text: string, language: string, options?: Pick<Sp
   if (!canSpeak() || !cleanText) return;
   const voice = options?.voice || getTtsVoice();
   const accent = options?.accent || getEnglishAccent();
-  void loadTtsAudio(cleanText, language, voice, accent).catch(() => { /* ignore background prefetch failures */ });
+  // Vorladen nacheinander (nicht als Burst) und mit Pause: schont die Vercel-Firewall.
+  prefetchChain = prefetchChain
+    .then(async () => {
+      if (Date.now() < ttsChallengeUntil) return;
+      await loadTtsAudio(cleanText, language, voice, accent).catch(() => { /* ignore background prefetch failures */ });
+      await new Promise(resolve => setTimeout(resolve, 250));
+    });
 }
 
 export function stopSpeaking(): void {
